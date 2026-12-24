@@ -443,6 +443,26 @@ function savePlayerSession() {
     }));
   } catch (e) {}
 }
+function resetLocalRoom() {
+  me.isAdmin = false;
+  me.roomId = null;
+  me.adminToken = null;
+  me.joined = false;
+  me.teamIndex = null;
+  editingCats = null;
+  serverState = null;
+  collapsedCats.clear();
+  renderEditor._init = false;
+  try {
+    localStorage.removeItem(ADMIN_KEY);
+    localStorage.removeItem(PLAYER_KEY);
+    sessionStorage.removeItem('jeopardy_admin');
+  } catch (e) {}
+  if (location.search.indexOf('room=') !== -1) {
+    try { history.replaceState({}, '', location.pathname); } catch (e) {}
+  }
+  render();
+}
 
 /* ================== СООБЩЕНИЯ ================== */
 function handleMessage(m) {
@@ -454,6 +474,11 @@ function handleMessage(m) {
   if (m.type === 'joined') {
     me.isAdmin = false; me.joined = true;
     savePlayerSession();
+    return;
+  }
+  if (m.type === 'room-closed') {
+    toast(m.message || 'Комната закрыта');
+    resetLocalRoom();
     return;
   }
   if (m.type === 'error') {
@@ -628,6 +653,9 @@ function renderJoin(app) {
   const nameValue = me.name || TG_NAME || 'Игрок';
   app.innerHTML =
     '<div class="card glass">' +
+      '<div class="flex-row" style="justify-content:flex-end; margin-bottom:8px">' +
+        '<button class="btn ghost sm" onclick="leaveRoom()">🚪 Выйти</button>' +
+      '</div>' +
       '<h1><span class="star">✦</span> Вход в игру <span class="star">✦</span></h1>' +
       '<div class="room-code"><div class="label">Комната</div><div class="code">' + esc(s.id) + '</div></div>' +
       '<label class="small opacity">Ваше имя</label>' +
@@ -657,6 +685,14 @@ function doJoin() {
 function assignTeam(playerId, teamIndex) {
   send({ type: 'assign-team', playerId: playerId, teamIndex: +teamIndex });
 }
+function leaveRoom() {
+  const msg = me.isAdmin
+    ? 'Выйти из комнаты? Игроки останутся без ведущего, комната закроется.'
+    : 'Выйти из комнаты?';
+  if (!confirm(msg)) return;
+  send({ type: 'leave-room' });
+  resetLocalRoom();
+}
 
 /* ================== ЛОББИ ================== */
 function renderLobby(app) {
@@ -664,6 +700,10 @@ function renderLobby(app) {
   if (me.isAdmin) {
     if (editingCats === null) editingCats = JSON.parse(JSON.stringify(s.categories));
     app.innerHTML =
+      '<div class="flex-row" style="justify-content:space-between; margin-bottom:8px">' +
+        '<span class="opacity small">Вы — ведущий</span>' +
+        '<button class="btn ghost sm" onclick="leaveRoom()">🚪 Выйти из комнаты</button>' +
+      '</div>' +
       '<div class="card glass">' +
         '<h1><span class="star">✦</span> Комната создана <span class="star">✦</span></h1>' +
         '<div class="room-code"><div class="label">Код комнаты</div><div class="code">' + esc(s.id) + '</div></div>' +
@@ -702,6 +742,9 @@ function renderLobby(app) {
     return;
   }
   app.innerHTML =
+    '<div class="flex-row" style="justify-content:flex-end; margin-bottom:8px">' +
+      '<button class="btn ghost sm" onclick="leaveRoom()">🚪 Выйти из комнаты</button>' +
+    '</div>' +
     '<div class="card glass">' +
       '<h1><span class="star">✦</span> Ожидание <span class="star">✦</span></h1>' +
       '<div class="room-code"><div class="label">Комната</div><div class="code">' + esc(s.id) + '</div></div>' +
@@ -894,9 +937,12 @@ function renderBoard(app, s) {
   const cats = s.categories;
   const cols = Math.max(cats.length, 1);
   app.innerHTML =
-    '<div class="flex-row" style="justify-content:space-between; margin-bottom:10px">' +
+    '<div class="flex-row" style="justify-content:space-between; margin-bottom:10px; flex-wrap:wrap">' +
       '<h1 style="margin:0; font-size:1.35rem"><span class="star">✦</span> Своя игра</h1>' +
-      (me.isAdmin ? '<button class="btn ghost sm" onclick="backToEditor()">← Редактор</button>' : '') +
+      '<div class="flex-row">' +
+        (me.isAdmin ? '<button class="btn ghost sm" onclick="backToEditor()">← Редактор</button>' : '') +
+        '<button class="btn ghost sm" onclick="leaveRoom()">🚪 Выйти</button>' +
+      '</div>' +
     '</div>' +
     renderScoreboard(s) +
     '<div class="board-stage">' +
@@ -943,6 +989,10 @@ function renderQuestion(app, s) {
       : '<div class="q-media"><img src="' + esc(q.mediaUrl) + '" alt=""></div>'
   ) : '';
   app.innerHTML =
+    '<div class="flex-row" style="justify-content:space-between; margin-bottom:8px">' +
+      '<span class="opacity small" style="font-weight:700">🎄 Вопрос</span>' +
+      '<button class="btn ghost sm" onclick="leaveRoom()">🚪 Выйти</button>' +
+    '</div>' +
     renderScoreboard(s) +
     '<div class="card glass">' +
       '<div class="q-meta">' + esc(q.catName) + ' · ' + q.value + ' очков</div>' +
@@ -1026,7 +1076,10 @@ function renderFinished(app, s) {
           '</div>'
         ).join('') +
       '</div>' +
-      (me.isAdmin ? '<button class="btn mt" onclick="location.reload()">🎮 Новая игра</button>' : '') +
+      '<div class="flex-row mt" style="justify-content:center; flex-wrap:wrap">' +
+        (me.isAdmin ? '<button class="btn" style="width:auto" onclick="location.reload()">🎮 Новая игра</button>' : '') +
+        '<button class="btn ghost" style="width:auto" onclick="leaveRoom()">🚪 Выйти</button>' +
+      '</div>' +
     '</div>';
 }
 
@@ -1034,7 +1087,6 @@ function renderFinished(app, s) {
 const urlParams = new URLSearchParams(location.search);
 const startRoom = urlParams.get('room') || (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param);
 
-// Загружаем сохранённую сессию игрока, если нет админской
 let savedPlayerInit = null;
 try { savedPlayerInit = JSON.parse(localStorage.getItem(PLAYER_KEY) || 'null'); } catch (e) {}
 if (savedPlayerInit && savedPlayerInit.roomId) {
