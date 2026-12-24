@@ -157,7 +157,13 @@
     transition: .15s;
   }
   .team-opt.sel { border-color: var(--gold); background: rgba(255,215,106,0.15); box-shadow: 0 0 24px rgba(255,215,106,0.22); }
-  .scoreboard { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+  .scoreboard {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 14px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
   .scoreboard.many .team-name { font-size: .68rem; }
   .scoreboard.many .team-score { font-size: 1.1rem; }
   .score-card { padding: 12px 6px; text-align: center; position: relative; overflow: hidden; }
@@ -177,6 +183,18 @@
     pointer-events: none; z-index: 0;
   }
   .board { display: grid; gap: 10px; position: relative; z-index: 1; }
+  .board-scroll {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding: 6px 2px 12px;
+    margin: 0 -2px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,215,106,.45) transparent;
+  }
+  .board-scroll::-webkit-scrollbar { height: 6px; }
+  .board-scroll::-webkit-scrollbar-track { background: transparent; }
+  .board-scroll::-webkit-scrollbar-thumb { background: rgba(255,215,106,.45); border-radius: 3px; }
   .cat-head {
     padding: 10px 6px; text-align: center; font-weight: 700;
     color: var(--gold); font-size: .78rem; line-height: 1.15;
@@ -416,6 +434,7 @@ let wsReady = false;
 let collapsedCats = new Set();
 let showTemplates = false;
 let templates = loadTemplates();
+let boardScrollLeft = 0;
 
 function loadTemplates() {
   try {
@@ -500,6 +519,7 @@ function resetLocalRoom() {
   collapsedCats.clear();
   renderEditor._init = false;
   showTemplates = false;
+  boardScrollLeft = 0;
   try {
     localStorage.removeItem(ADMIN_KEY);
     localStorage.removeItem(PLAYER_KEY);
@@ -1106,7 +1126,9 @@ function renderGame(app) {
 }
 function renderScoreboard(s) {
   const n = Math.max(s.teams.length, 1);
-  return '<div class="scoreboard ' + (n > 3 ? 'many' : '') + '" style="grid-template-columns: repeat(' + n + ', minmax(0, 1fr))">' +
+  const minCol = n > 3 ? 72 : 0;
+  const cols = n > 3 ? ('repeat(' + n + ', minmax(' + minCol + 'px, 1fr))') : ('repeat(' + n + ', minmax(0, 1fr))');
+  return '<div class="scoreboard ' + (n > 3 ? 'many' : '') + '" style="grid-template-columns: ' + cols + '">' +
     s.teams.map((t, i) =>
       '<div class="score-card glass-soft">' +
         '<div class="team-name">' + esc(t.name) + '</div>' +
@@ -1125,6 +1147,9 @@ const ORN_COLORS = ['#e63946', '#2a9d8f', '#ffd76a', '#8b5cf6', '#f97316'];
 function renderBoard(app, s) {
   const cats = s.categories;
   const cols = Math.max(cats.length, 1);
+  const colW = 84;
+  const gap = 10;
+  const minWidth = cols * colW + (cols - 1) * gap;
   app.innerHTML =
     '<div class="flex-row" style="justify-content:space-between; margin-bottom:10px; flex-wrap:wrap">' +
       '<h1 style="margin:0; font-size:1.35rem"><span class="star">✦</span> Своя игра</h1>' +
@@ -1135,11 +1160,24 @@ function renderBoard(app, s) {
     '</div>' +
     renderScoreboard(s) +
     '<div class="board-stage">' +
-      '<div class="board" style="grid-template-columns: repeat(' + cols + ', minmax(80px, 1fr))">' +
-        cats.map(c => '<div class="cat-head">' + esc(c.name) + '</div>').join('') +
-        renderCells(cats, s) +
+      '<div class="board-scroll">' +
+        '<div class="board" style="grid-template-columns: repeat(' + cols + ', minmax(' + colW + 'px, 1fr)); min-width: ' + minWidth + 'px">' +
+          cats.map(c => '<div class="cat-head">' + esc(c.name) + '</div>').join('') +
+          renderCells(cats, s) +
+        '</div>' +
       '</div>' +
-    '</div>';
+    '</div>' +
+    '<div id="scrollHint" class="center opacity small" style="margin-top:6px; display:none">↔ Листайте доску вбок</div>';
+
+  const scroller = app.querySelector('.board-scroll');
+  if (scroller) {
+    scroller.scrollLeft = boardScrollLeft;
+    scroller.addEventListener('scroll', () => { boardScrollLeft = scroller.scrollLeft; }, { passive: true });
+    const hint = app.querySelector('#scrollHint');
+    if (hint && scroller.scrollWidth > scroller.clientWidth + 4) {
+      hint.style.display = 'block';
+    }
+  }
 }
 function renderCells(cats, s) {
   const sortedQs = cats.map(c => c.questions.slice().sort((a, b) => b.value - a.value));
