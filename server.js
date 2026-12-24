@@ -91,14 +91,21 @@ function defaults() {
 }
 
 function newRoom(adminId, adminToken, opts = {}) {
+  let teams;
+  if (Array.isArray(opts.teams) && opts.teams.length) {
+    teams = opts.teams.map((t, i) => ({
+      name: (t && t.name) ? String(t.name) : ('Команда ' + (i + 1)),
+      score: (t && typeof t.score === 'number') ? t.score : 0
+    }));
+  } else {
+    teams = defaultTeams();
+  }
   return {
     id: opts.id || roomCode(),
     adminId,
     adminToken,
     phase: 'lobby',
-    teams: (Array.isArray(opts.teams) && opts.teams.length === 3)
-      ? opts.teams.map(t => ({ name: (t && t.name) || 'Команда', score: (t && typeof t.score === 'number') ? t.score : 0 }))
-      : defaultTeams(),
+    teams,
     categories: (Array.isArray(opts.categories) && opts.categories.length) ? opts.categories : defaults(),
     usedQuestions: new Set(),
     players: new Map(),
@@ -184,16 +191,21 @@ wss.on('connection', (ws) => {
       ws.roomId = room.id; ws.playerId = m.playerId; ws.isAdmin = false;
       room.clients.add(ws);
 
+      let ti = typeof m.teamIndex === 'number' ? m.teamIndex : 0;
+      if (ti < 0 || ti >= room.teams.length) ti = 0;
+
       const existing = room.players.get(m.playerId);
       if (existing) {
         existing.connected = true;
         if (m.name) existing.name = m.name;
-        if (typeof m.teamIndex === 'number') existing.teamIndex = m.teamIndex;
+        existing.teamIndex = (typeof m.teamIndex === 'number' && m.teamIndex >= 0 && m.teamIndex < room.teams.length)
+          ? m.teamIndex : existing.teamIndex;
+        if (typeof existing.teamIndex !== 'number' || existing.teamIndex < 0 || existing.teamIndex >= room.teams.length) existing.teamIndex = 0;
       } else {
         room.players.set(m.playerId, {
           id: m.playerId,
           name: m.name || 'Гость',
-          teamIndex: typeof m.teamIndex === 'number' ? m.teamIndex : 0,
+          teamIndex: ti,
           connected: true
         });
       }
@@ -231,12 +243,55 @@ wss.on('connection', (ws) => {
     }
 
     if (m.type === 'update-config' && ws.isAdmin) {
-      if (Array.isArray(m.teams)) room.teams = m.teams;
       if (Array.isArray(m.categories)) room.categories = m.categories;
+      if (Array.isArray(m.teams) && m.teams.length) {
+        room.teams = m.teams.map((t, i) => ({
+          name: (t && t.name) ? String(t.name) : ('Команда ' + (i + 1)),
+          score: (t && typeof t.score === 'number') ? t.score : 0
+        }));
+        for (const p of room.players.values()) {
+          if (typeof p.teamIndex !== 'number' || p.teamIndex < 0 || p.teamIndex >= room.teams.length) p.teamIndex = 0;
+        }
+      }
       const data = JSON.stringify({ type: 'state', state: stateFor(room) });
       for (const client of room.clients) {
         if (client !== ws && client.readyState === 1) client.send(data);
       }
+      return;
+    }
+
+    if (m.type === 'add-team' && ws.isAdmin) {
+      if (room.teams.length >= 8) { send(ws, { type: 'error', message: 'Максимум 8 команд' }); return; }
+      room.teams.push({ name: 'Команда ' + (room.teams.length + 1), score: 0 });
+      broadcast(room, { type: 'state', state: stateFor(room) });
+      return;
+    }
+
+    if (m.type === 'remove-team' && ws.isAdmin) {
+      if (room.teams.length <= 1) { send(ws, { type: 'error', message: 'Должна остаться хотя бы одна команда' }); return; }
+      const idx = m.teamIndex;
+      if (typeof idx !== 'number' || idx < 0 || idx >= room.teams.length) return;
+      room.teams.splice(idx, 1);
+      for (const p of room.players.values()) {
+        if (p.teamIndex === idx) p.teamIndex = 0;
+        else if (p.teamIndex > idx) p.teamIndex -= 1;
+      }
+      const newLocked = new Set();
+      for (const t of room.lockedTeams) {
+        if (t === idx) newLocked.add(0);
+        else if (t > idx) newLocked.add(t - 1);
+        else newLocked.add(t);
+      }
+      room.lockedTeams = newLocked;
+      room.buzzes.forEach(b => {
+        if (b.teamIndex === idx) b.teamIndex = 0;
+        else if (b.teamIndex > idx) b.teamIndex -= 1;
+      });
+      if (room.buzzWinner) {
+        if (room.buzzWinner.teamIndex === idx) room.buzzWinner.teamIndex = 0;
+        else if (room.buzzWinner.teamIndex > idx) room.buzzWinner.teamIndex -= 1;
+      }
+      broadcast(room, { type: 'state', state: stateFor(room) });
       return;
     }
 
@@ -283,6 +338,8 @@ wss.on('connection', (ws) => {
         value: q.value, q: q.q, a: q.a,
         mediaUrl: q.mediaUrl || '',
         mediaType: q.mediaType || '',
+        answerMediaUrl: q.answerMediaUrl || '',
+        answerMediaType: q.answerMediaType || '',
         catName: cat.name
       };
       room.qPhase = 'question';
@@ -296,6 +353,7 @@ wss.on('connection', (ws) => {
       if (room.qPhase !== 'question') return;
       const player = room.players.get(ws.playerId);
       if (!player) return;
+      if (typeof player.teamIndex !== 'number' || player.teamIndex < 0 || player.teamIndex >= room.teams.length) player.teamIndex = 0;
       if (room.lockedTeams.has(player.teamIndex)) return;
       if (room.buzzes.some(b => b.playerId === ws.playerId)) return;
 
@@ -316,6 +374,7 @@ wss.on('connection', (ws) => {
     if (m.type === 'verdict' && ws.isAdmin) {
       if (!room.buzzWinner || !room.currentQuestion) return;
       const teamIdx = room.buzzWinner.teamIndex;
+      if (!room.teams[teamIdx]) return;
       if (m.correct) {
         room.teams[teamIdx].score += room.currentQuestion.value;
         room.qPhase = 'answered';
