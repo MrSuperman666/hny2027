@@ -13,6 +13,9 @@ const uploadsDir = path.join(__dirname, 'public', 'uploads');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 app.use('/uploads', express.static(uploadsDir));
 
+const uid = () => crypto.randomBytes(6).toString('hex');
+const roomCode = () => crypto.randomBytes(3).toString('hex').toUpperCase();
+
 /* ===== Загрузка медиа ===== */
 app.post('/upload', (req, res) => {
   try {
@@ -38,9 +41,6 @@ const wss = new WebSocketServer({ server });
 
 const rooms = new Map();
 let buzzSeq = 0;
-
-const uid = () => crypto.randomBytes(6).toString('hex');
-const roomCode = () => crypto.randomBytes(3).toString('hex').toUpperCase();
 
 function defaultTeams() {
   return [
@@ -204,6 +204,31 @@ wss.on('connection', (ws) => {
 
     const room = rooms.get(ws.roomId);
     if (!room) return;
+
+    if (m.type === 'leave-room') {
+      room.clients.delete(ws);
+      if (ws.isAdmin) {
+        rooms.delete(room.id);
+        const data = JSON.stringify({ type: 'room-closed', message: 'Ведущий закрыл комнату' });
+        for (const client of room.clients) {
+          if (client.readyState === 1) client.send(data);
+          client.roomId = null;
+        }
+        room.clients.clear();
+      } else if (ws.playerId) {
+        room.players.delete(ws.playerId);
+        room.buzzes = room.buzzes.filter(b => b.playerId !== ws.playerId);
+        if (room.buzzWinner && room.buzzWinner.playerId === ws.playerId) {
+          room.buzzWinner = room.buzzes.length ? room.buzzes[0] : null;
+          room.qPhase = room.buzzWinner ? 'buzzed' : 'question';
+        }
+        broadcast(room, { type: 'state', state: stateFor(room) });
+      }
+      ws.roomId = null;
+      ws.playerId = null;
+      ws.isAdmin = false;
+      return;
+    }
 
     if (m.type === 'update-config' && ws.isAdmin) {
       if (Array.isArray(m.teams)) room.teams = m.teams;
