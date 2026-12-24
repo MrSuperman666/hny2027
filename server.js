@@ -185,6 +185,13 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (m.type === 'peek-room') {
+      const room = rooms.get(m.roomId);
+      if (!room) { send(ws, { type: 'error', message: 'Комната не найдена' }); return; }
+      send(ws, { type: 'peek-state', state: stateFor(room) });
+      return;
+    }
+
     if (m.type === 'join-room') {
       const room = rooms.get(m.roomId);
       if (!room) { send(ws, { type: 'error', message: 'Комната не найдена' }); return; }
