@@ -3,9 +3,35 @@ const http = require('http');
 const { WebSocketServer } = require('ws');
 const crypto = require('crypto');
 const path = require('path');
+const fs = require('fs');
 
 const app = express();
+app.use(express.json({ limit: '40mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+const uploadsDir = path.join(__dirname, 'public', 'uploads');
+if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+app.use('/uploads', express.static(uploadsDir));
+
+/* ===== Загрузка медиа ===== */
+app.post('/upload', (req, res) => {
+  try {
+    const { filename, mime, data } = req.body || {};
+    if (!data) return res.status(400).json({ error: 'no data' });
+    const buf = Buffer.from(data, 'base64');
+    let ext = path.extname(filename || '');
+    if (!ext || ext.length > 8) {
+      ext = mime && mime.startsWith('image/') ? '.jpg'
+          : mime && mime.startsWith('audio/') ? '.mp3' : '.bin';
+    }
+    ext = ext.replace(/[^a-zA-Z0-9.]/g, '').toLowerCase();
+    const name = uid() + ext;
+    fs.writeFileSync(path.join(uploadsDir, name), buf);
+    res.json({ url: '/uploads/' + name });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
@@ -15,6 +41,14 @@ let buzzSeq = 0;
 
 const uid = () => crypto.randomBytes(6).toString('hex');
 const roomCode = () => crypto.randomBytes(3).toString('hex').toUpperCase();
+
+function defaultTeams() {
+  return [
+    { name: '🐺 Волки', score: 0 },
+    { name: '🐻 Медведи', score: 0 },
+    { name: '🦊 Лисы', score: 0 }
+  ];
+}
 
 function defaults() {
   return [
@@ -56,16 +90,16 @@ function defaults() {
   ];
 }
 
-function newRoom(adminId, adminToken) {
+function newRoom(adminId, adminToken, opts = {}) {
   return {
-    id: roomCode(), adminId, adminToken,
+    id: opts.id || roomCode(),
+    adminId,
+    adminToken,
     phase: 'lobby',
-    teams: [
-      { name: '🐺 Волки', score: 0 },
-      { name: '🐻 Медведи', score: 0 },
-      { name: '🦊 Лисы', score: 0 }
-    ],
-    categories: defaults(),
+    teams: (Array.isArray(opts.teams) && opts.teams.length === 3)
+      ? opts.teams.map(t => ({ name: (t && t.name) || 'Команда', score: (t && typeof t.score === 'number') ? t.score : 0 }))
+      : defaultTeams(),
+    categories: (Array.isArray(opts.categories) && opts.categories.length) ? opts.categories : defaults(),
     usedQuestions: new Set(),
     players: new Map(),
     clients: new Set(),
@@ -80,7 +114,9 @@ function newRoom(adminId, adminToken) {
 
 function stateFor(room) {
   return {
-    id: room.id, phase: room.phase, teams: room.teams,
+    id: room.id,
+    phase: room.phase,
+    teams: room.teams,
     categories: room.categories,
     usedQuestions: [...room.usedQuestions],
     players: [...room.players.values()],
@@ -100,7 +136,7 @@ function broadcast(room, msg) {
 function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 function findQuestion(room, catId, qId) {
   const cat = room.categories.find(c => c.id === catId);
-  return cat?.questions.find(q => q.id === qId);
+  return cat && cat.questions.find(q => q.id === qId);
 }
 
 wss.on('connection', (ws) => {
@@ -122,14 +158,22 @@ wss.on('connection', (ws) => {
     }
 
     if (m.type === 'rejoin-admin') {
-      const room = rooms.get(m.roomId);
-      if (!room || room.adminToken !== m.adminToken) {
+      let room = m.roomId ? rooms.get(m.roomId) : null;
+      if (!room) {
+        const token = m.adminToken || uid();
+        room = newRoom(m.playerId || 'admin', token, {
+          id: m.roomId || roomCode(),
+          categories: m.categories,
+          teams: m.teams
+        });
+        rooms.set(room.id, room);
+      } else if (room.adminToken !== m.adminToken) {
         send(ws, { type: 'error', message: 'Не удалось восстановить права ведущего' });
         return;
       }
       ws.roomId = room.id; ws.playerId = room.adminId; ws.isAdmin = true;
       room.clients.add(ws);
-      send(ws, { type: 'room-created', roomId: room.id, adminToken: m.adminToken });
+      send(ws, { type: 'room-created', roomId: room.id, adminToken: room.adminToken });
       broadcast(room, { type: 'state', state: stateFor(room) });
       return;
     }
@@ -171,6 +215,15 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (m.type === 'assign-team' && ws.isAdmin) {
+      const p = room.players.get(m.playerId);
+      if (p && typeof m.teamIndex === 'number' && m.teamIndex >= 0 && m.teamIndex < room.teams.length) {
+        p.teamIndex = m.teamIndex;
+        broadcast(room, { type: 'state', state: stateFor(room) });
+      }
+      return;
+    }
+
     if (m.type === 'start-game' && ws.isAdmin) {
       room.phase = 'board';
       room.usedQuestions = new Set();
@@ -178,6 +231,17 @@ wss.on('connection', (ws) => {
       room.currentQuestion = null; room.qPhase = null;
       room.buzzes = []; room.buzzWinner = null;
       room.lockedTeams = new Set(); room.answerShown = false;
+      broadcast(room, { type: 'state', state: stateFor(room) });
+      return;
+    }
+
+    if (m.type === 'back-to-lobby' && ws.isAdmin) {
+      room.phase = 'lobby';
+      room.usedQuestions = new Set();
+      room.currentQuestion = null; room.qPhase = null;
+      room.buzzes = []; room.buzzWinner = null;
+      room.lockedTeams = new Set(); room.answerShown = false;
+      room.teams.forEach(t => t.score = 0);
       broadcast(room, { type: 'state', state: stateFor(room) });
       return;
     }
@@ -190,7 +254,11 @@ wss.on('connection', (ws) => {
       const cat = room.categories.find(c => c.id === m.catId);
       room.usedQuestions.add(key);
       room.currentQuestion = {
-        catId: m.catId, qId: m.qId, value: q.value, q: q.q, a: q.a, catName: cat.name
+        catId: m.catId, qId: m.qId,
+        value: q.value, q: q.q, a: q.a,
+        mediaUrl: q.mediaUrl || '',
+        mediaType: q.mediaType || '',
+        catName: cat.name
       };
       room.qPhase = 'question';
       room.buzzes = []; room.buzzWinner = null;
@@ -275,9 +343,6 @@ wss.on('connection', (ws) => {
       const p = room.players.get(ws.playerId);
       if (p) p.connected = false;
       broadcast(room, { type: 'state', state: stateFor(room) });
-    }
-    if (room.clients.size === 0) {
-      setTimeout(() => { if (room.clients.size === 0) rooms.delete(room.id); }, 10 * 60 * 1000);
     }
   });
 });
