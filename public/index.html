@@ -158,6 +158,8 @@
   }
   .team-opt.sel { border-color: var(--gold); background: rgba(255,215,106,0.15); box-shadow: 0 0 24px rgba(255,215,106,0.22); }
   .scoreboard { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+  .scoreboard.many .team-name { font-size: .68rem; }
+  .scoreboard.many .team-score { font-size: 1.1rem; }
   .score-card { padding: 12px 6px; text-align: center; position: relative; overflow: hidden; }
   .score-card::before {
     content: ''; position: absolute; top: 0; left: 15%; right: 15%; height: 2px;
@@ -325,6 +327,7 @@
   }
   .del-btn:hover { background: rgba(255,255,255,0.12); }
   .del-btn:active { background: rgba(251,113,133,0.3); border-color: var(--danger); }
+  .del-btn:disabled { opacity: .3; cursor: default; }
   .q-edit {
     margin-bottom: 10px; padding: 10px; border-radius: 12px;
     background: rgba(255,255,255,0.035); border: 1px solid rgba(255,215,106,0.08);
@@ -338,6 +341,16 @@
   .q-media-preview img { max-width: 100%; max-height: 160px; border-radius: 10px; display: block; }
   .q-media-preview audio { width: 100%; }
   .q-media-preview .del-btn { position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.6); }
+  .templates-panel {
+    margin-bottom: 10px; padding: 10px; border-radius: 12px;
+    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,215,106,0.15);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .template-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; border-radius: 10px;
+    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.06);
+  }
   .flex-row { display: flex; gap: 8px; align-items: center; }
   .mt { margin-top: 12px; }
   .center { text-align: center; }
@@ -381,6 +394,7 @@ const TG_NAME = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user)
 
 const ADMIN_KEY = 'jeopardy_admin_v2';
 const PLAYER_KEY = 'jeopardy_player_v2';
+const TEMPLATES_KEY = 'jeopardy_templates_v1';
 
 /* ================== СОСТОЯНИЕ ================== */
 let ws = null;
@@ -389,6 +403,20 @@ let me = { id: PLAYER_ID, isAdmin: false, roomId: null, adminToken: null, name: 
 let editingCats = null;
 let wsReady = false;
 let collapsedCats = new Set();
+let showTemplates = false;
+let templates = loadTemplates();
+
+function loadTemplates() {
+  try {
+    const raw = localStorage.getItem(TEMPLATES_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function saveTemplates() {
+  try { localStorage.setItem(TEMPLATES_KEY, JSON.stringify(templates)); } catch (e) {}
+}
 
 /* ================== WEB SOCKET ================== */
 function connect() {
@@ -453,6 +481,7 @@ function resetLocalRoom() {
   serverState = null;
   collapsedCats.clear();
   renderEditor._init = false;
+  showTemplates = false;
   try {
     localStorage.removeItem(ADMIN_KEY);
     localStorage.removeItem(PLAYER_KEY);
@@ -677,7 +706,10 @@ function renderJoin(app) {
 function doJoin() {
   const el = $('myName');
   const name = (el ? el.value : '').trim() || 'Игрок';
-  if (me.teamIndex === null || me.teamIndex === undefined) { toast('Выберите команду'); return; }
+  if (!serverState || me.teamIndex === null || me.teamIndex === undefined || me.teamIndex >= serverState.teams.length) {
+    toast('Выберите команду');
+    return;
+  }
   me.name = name;
   savePlayerSession();
   send({ type: 'join-room', roomId: me.roomId, playerId: me.id, name: name, teamIndex: me.teamIndex });
@@ -714,14 +746,27 @@ function renderLobby(app) {
         '</div>' +
       '</div>' +
       '<div class="card glass">' +
-        '<h2>👥 Команды</h2>' +
-        s.teams.map((t, i) => '<div class="flex-row" style="margin-bottom:8px"><input value="' + esc(t.name) + '" oninput="editTeamName(' + i + ', this.value)" maxlength="24"></div>').join('') +
+        '<div class="flex-row" style="justify-content:space-between; margin-bottom:10px">' +
+          '<h2 style="margin:0">👥 Команды (' + s.teams.length + ')</h2>' +
+          '<button class="btn ghost sm" onclick="addTeam()" ' + (s.teams.length >= 8 ? 'disabled' : '') + '>+ Команда</button>' +
+        '</div>' +
+        s.teams.map((t, i) =>
+          '<div class="flex-row" style="margin-bottom:8px">' +
+            '<input value="' + esc(t.name) + '" oninput="editTeamName(' + i + ', this.value)" maxlength="24" placeholder="Название команды">' +
+            '<button class="del-btn" onclick="removeTeam(' + i + ')" title="Удалить команду" ' + (s.teams.length <= 1 ? 'disabled' : '') + '>✕</button>' +
+          '</div>'
+        ).join('') +
       '</div>' +
       '<div class="card glass">' +
-        '<div class="flex-row" style="justify-content:space-between; margin-bottom:12px">' +
+        '<div class="flex-row" style="justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:8px">' +
           '<h2 style="margin:0">📝 Категории</h2>' +
-          '<button class="btn ghost sm" onclick="addCategory()">+ Категория</button>' +
+          '<div class="flex-row" style="flex-wrap:wrap; gap:6px">' +
+            '<button class="btn ghost sm" onclick="saveTemplatePrompt()">💾 Сохранить шаблон</button>' +
+            '<button class="btn ghost sm" onclick="toggleTemplates()">📂 Шаблоны (' + templates.length + ')</button>' +
+            '<button class="btn ghost sm" onclick="addCategory()">+ Категория</button>' +
+          '</div>' +
         '</div>' +
+        (showTemplates ? renderTemplatesPanel() : '') +
         '<div id="editor"></div>' +
       '</div>' +
       '<div class="card glass">' +
@@ -737,7 +782,7 @@ function renderLobby(app) {
             '</div>'
           ).join('') + '</div>') +
       '</div>' +
-      '<button class="btn mt" onclick="startGame()" ' + (s.players.length === 0 ? 'disabled' : '') + '>🚀 Начать игру</button>';
+      '<button class="btn mt" onclick="startGame()">🚀 Начать игру</button>';
     renderEditor();
     return;
   }
@@ -757,6 +802,85 @@ function renderLobby(app) {
         '<div class="lobby-player"><span><span class="dot ' + (p.connected ? '' : 'off') + '"></span>' + esc(p.name) + '</span><span class="opacity">' + esc((s.teams[p.teamIndex] && s.teams[p.teamIndex].name) || '—') + '</span></div>'
       ).join('') + '</div>' +
     '</div>';
+}
+
+function addTeam() {
+  if (!me.isAdmin || !serverState) return;
+  if (serverState.teams.length >= 8) { toast('Максимум 8 команд'); return; }
+  send({ type: 'add-team' });
+}
+function removeTeam(i) {
+  if (!me.isAdmin || !serverState) return;
+  if (serverState.teams.length <= 1) { toast('Должна остаться хотя бы одна команда'); return; }
+  const t = serverState.teams[i];
+  if (!confirm('Удалить команду «' + (t ? t.name : '') + '»?')) return;
+  send({ type: 'remove-team', teamIndex: i });
+}
+
+/* ================== ШАБЛОНЫ ================== */
+function countQuestions(cats) {
+  if (!Array.isArray(cats)) return 0;
+  return cats.reduce((s, c) => s + ((c && c.questions) ? c.questions.length : 0), 0);
+}
+function renderTemplatesPanel() {
+  if (!templates.length) {
+    return '<div class="templates-panel"><div class="opacity small">Сохранённых шаблонов пока нет. Нажмите «💾 Сохранить шаблон».</div></div>';
+  }
+  return '<div class="templates-panel">' +
+    templates.map((tpl, i) =>
+      '<div class="template-item">' +
+        '<div style="flex:1; min-width:0">' +
+          '<div style="font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">' + esc(tpl.name) + '</div>' +
+          '<div class="opacity small">' + (tpl.categories ? tpl.categories.length : 0) + ' кат. · ' + countQuestions(tpl.categories) + ' вопр. · ' + esc(tpl.savedAt || '') + '</div>' +
+        '</div>' +
+        '<button class="btn ghost sm" onclick="loadTemplate(' + i + ')">Загрузить</button>' +
+        '<button class="del-btn" onclick="deleteTemplate(' + i + ')" title="Удалить шаблон">🗑</button>' +
+      '</div>'
+    ).join('') +
+  '</div>';
+}
+function toggleTemplates() {
+  showTemplates = !showTemplates;
+  render();
+}
+function saveTemplatePrompt() {
+  if (!editingCats) return;
+  const now = new Date();
+  const defaultName = 'Шаблон ' + now.toLocaleDateString('ru-RU') + ' ' + now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const name = prompt('Название шаблона:', defaultName);
+  if (!name) return;
+  const tpl = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name: name.trim(),
+    savedAt: now.toLocaleString('ru-RU'),
+    categories: JSON.parse(JSON.stringify(editingCats))
+  };
+  templates.unshift(tpl);
+  saveTemplates();
+  showTemplates = true;
+  render();
+  toast('Шаблон сохранён');
+}
+function loadTemplate(i) {
+  const tpl = templates[i];
+  if (!tpl || !Array.isArray(tpl.categories)) return;
+  if (!confirm('Заменить текущие категории шаблоном «' + tpl.name + '»?')) return;
+  editingCats = JSON.parse(JSON.stringify(tpl.categories));
+  collapsedCats.clear();
+  renderEditor._init = false;
+  showTemplates = false;
+  syncEditor();
+  render();
+  toast('Шаблон загружен');
+}
+function deleteTemplate(i) {
+  const tpl = templates[i];
+  if (!tpl) return;
+  if (!confirm('Удалить шаблон «' + tpl.name + '»?')) return;
+  templates.splice(i, 1);
+  saveTemplates();
+  render();
+  toast('Шаблон удалён');
 }
 
 /* ================== РЕДАКТОР ================== */
@@ -787,8 +911,9 @@ function renderEditor() {
               '<div class="q-top">' +
                 '<input type="number" value="' + q.value + '" oninput="editQ(' + ci + ',' + qi + ',\'value\',this.value)" step="50" min="0">' +
                 '<div class="q-media-btns">' +
-                  '<button class="btn ghost sm" onclick="pickMedia(' + ci + ',' + qi + ',\'image\')">📷 Фото</button>' +
-                  '<button class="btn ghost sm" onclick="pickMedia(' + ci + ',' + qi + ',\'audio\')">🎵 Аудио</button>' +
+                  '<button class="btn ghost sm" onclick="pickMedia(' + ci + ',' + qi + ',\'image\')">' + (q.mediaUrl ? '📷 Заменить фото' : '📷 Фото вопроса') + '</button>' +
+                  '<button class="btn ghost sm" onclick="pickMedia(' + ci + ',' + qi + ',\'audio\')">' + (q.mediaUrl ? '🎵 Заменить аудио' : '🎵 Аудио вопроса') + '</button>' +
+                  '<button class="btn ghost sm" onclick="pickMedia(' + ci + ',' + qi + ',\'answer-image\')">' + (q.answerMediaUrl ? '🖼 Заменить фото ответа' : '🖼 Фото ответа') + '</button>' +
                 '</div>' +
                 '<button class="del-btn" onclick="delQuestion(' + ci + ',' + qi + ')">✕</button>' +
               '</div>' +
@@ -798,7 +923,12 @@ function renderEditor() {
                 (q.mediaType === 'audio'
                   ? '<audio controls src="' + esc(q.mediaUrl) + '"></audio>'
                   : '<img src="' + esc(q.mediaUrl) + '" alt="">') +
-                '<button class="del-btn" onclick="clearMedia(' + ci + ',' + qi + ')" title="Удалить медиа">✕</button>' +
+                '<button class="del-btn" onclick="clearMedia(' + ci + ',' + qi + ',\'question\')" title="Удалить медиа вопроса">✕</button>' +
+              '</div>' : '') +
+              (q.answerMediaUrl ? '<div class="q-media-preview">' +
+                '<div class="opacity small" style="margin-bottom:4px">Фото ответа:</div>' +
+                '<img src="' + esc(q.answerMediaUrl) + '" alt="">' +
+                '<button class="del-btn" onclick="clearMedia(' + ci + ',' + qi + ',\'answer\')" title="Удалить фото ответа">✕</button>' +
               '</div>' : '') +
             '</div>'
           ).join('') +
@@ -820,6 +950,7 @@ function syncEditor() {
   send({ type: 'update-config', teams: serverState.teams, categories: editingCats });
 }
 function editTeamName(i, v) {
+  if (!serverState || !serverState.teams[i]) return;
   serverState.teams[i].name = v || ('Команда ' + (i + 1));
   saveAdminBackup();
   send({ type: 'update-config', teams: serverState.teams, categories: editingCats });
@@ -840,20 +971,23 @@ function delCategory(ci) {
 function addQuestion(ci) {
   const cat = editingCats[ci];
   const maxV = Math.max.apply(null, [0].concat(cat.questions.map(q => q.value)));
-  cat.questions.push({ id: Math.random().toString(36).slice(2), value: maxV + 100, q: '', a: '', mediaUrl: '', mediaType: '' });
+  cat.questions.push({ id: Math.random().toString(36).slice(2), value: maxV + 100, q: '', a: '', mediaUrl: '', mediaType: '', answerMediaUrl: '', answerMediaType: '' });
   syncEditor(); renderEditor();
 }
 function delQuestion(ci, qi) { editingCats[ci].questions.splice(qi, 1); syncEditor(); renderEditor(); }
-function clearMedia(ci, qi) {
-  editingCats[ci].questions[qi].mediaUrl = '';
-  editingCats[ci].questions[qi].mediaType = '';
+function clearMedia(ci, qi, which) {
+  const q = editingCats[ci].questions[qi];
+  if (which === 'answer') { q.answerMediaUrl = ''; q.answerMediaType = ''; }
+  else { q.mediaUrl = ''; q.mediaType = ''; }
   syncEditor(); renderEditor();
 }
-function pickMedia(ci, qi, type) {
+function pickMedia(ci, qi, kind) {
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = type === 'image' ? 'image/*' : 'audio/*';
-  input.onchange = () => { if (input.files && input.files[0]) uploadMedia(ci, qi, input.files[0], type); };
+  input.accept = (kind === 'audio') ? 'audio/*' : 'image/*';
+  input.onchange = () => {
+    if (input.files && input.files[0]) uploadMedia(ci, qi, input.files[0], kind);
+  };
   input.click();
 }
 function readFileForUpload(file, type, cb) {
@@ -882,20 +1016,33 @@ function readFileForUpload(file, type, cb) {
   };
   reader.readAsDataURL(file);
 }
-function uploadMedia(ci, qi, file, type) {
+function uploadMedia(ci, qi, file, kind) {
   toast('Загрузка...');
-  readFileForUpload(file, type, (base64, mime) => {
+  const isAudio = kind === 'audio';
+  const isAnswer = kind === 'answer-image';
+  readFileForUpload(file, isAudio ? 'audio' : 'image', (base64, mime) => {
     fetch('/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: type === 'image' ? 'image.jpg' : file.name, mime: mime, data: base64 })
+      body: JSON.stringify({ filename: isAudio ? file.name : 'image.jpg', mime: mime, data: base64 })
     }).then(r => r.json()).then(res => {
       if (res && res.url) {
-        editingCats[ci].questions[qi].mediaUrl = res.url;
-        editingCats[ci].questions[qi].mediaType = type;
+        const q = editingCats[ci].questions[qi];
+        if (isAnswer) {
+          q.answerMediaUrl = res.url;
+          q.answerMediaType = 'image';
+          toast('Фото ответа добавлено');
+        } else if (isAudio) {
+          q.mediaUrl = res.url;
+          q.mediaType = 'audio';
+          toast('Аудио добавлено');
+        } else {
+          q.mediaUrl = res.url;
+          q.mediaType = 'image';
+          toast('Фото вопроса добавлено');
+        }
         syncEditor();
         renderEditor();
-        toast(type === 'image' ? 'Картинка добавлена' : 'Аудио добавлено');
       } else toast('Ошибка загрузки');
     }).catch(() => toast('Ошибка сети при загрузке'));
   });
@@ -917,7 +1064,8 @@ function renderGame(app) {
   renderBoard(app, s);
 }
 function renderScoreboard(s) {
-  return '<div class="scoreboard">' +
+  const n = Math.max(s.teams.length, 1);
+  return '<div class="scoreboard ' + (n > 3 ? 'many' : '') + '" style="grid-template-columns: repeat(' + n + ', minmax(0, 1fr))">' +
     s.teams.map((t, i) =>
       '<div class="score-card glass-soft">' +
         '<div class="team-name">' + esc(t.name) + '</div>' +
@@ -988,6 +1136,14 @@ function renderQuestion(app, s) {
       ? '<div class="q-media"><audio controls src="' + esc(q.mediaUrl) + '"></audio></div>'
       : '<div class="q-media"><img src="' + esc(q.mediaUrl) + '" alt=""></div>'
   ) : '';
+  const answerMediaHtml = q.answerMediaUrl ? (
+    q.answerMediaType === 'audio'
+      ? '<div class="q-media" style="margin:10px 0 0"><audio controls src="' + esc(q.answerMediaUrl) + '"></audio></div>'
+      : '<div class="q-media" style="margin:10px 0 0"><img src="' + esc(q.answerMediaUrl) + '" alt=""></div>'
+  ) : '';
+  const answerBlock = s.answerShown
+    ? '<div class="q-answer">✔ ' + esc(q.a) + answerMediaHtml + '</div>'
+    : '';
   app.innerHTML =
     '<div class="flex-row" style="justify-content:space-between; margin-bottom:8px">' +
       '<span class="opacity small" style="font-weight:700">🎄 Вопрос</span>' +
@@ -998,7 +1154,7 @@ function renderQuestion(app, s) {
       '<div class="q-meta">' + esc(q.catName) + ' · ' + q.value + ' очков</div>' +
       mediaHtml +
       (q.q ? '<div class="q-text">' + esc(q.q) + '</div>' : '') +
-      (s.answerShown ? '<div class="q-answer">✔ ' + esc(q.a) + '</div>' : '') +
+      answerBlock +
       content +
     '</div>';
 }
