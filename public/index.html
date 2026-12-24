@@ -399,7 +399,18 @@ const TEMPLATES_KEY = 'jeopardy_templates_v1';
 /* ================== СОСТОЯНИЕ ================== */
 let ws = null;
 let serverState = null;
-let me = { id: PLAYER_ID, isAdmin: false, roomId: null, adminToken: null, name: TG_NAME, teamIndex: null, joined: false };
+let me = {
+  id: PLAYER_ID,
+  isAdmin: false,
+  roomId: null,
+  adminToken: null,
+  name: TG_NAME,
+  teamIndex: null,
+  joined: false,
+  autoRejoin: false,
+  peekRequested: false,
+  joining: false
+};
 let editingCats = null;
 let wsReady = false;
 let collapsedCats = new Set();
@@ -442,8 +453,12 @@ function connect() {
       });
       return;
     }
-    if (me.roomId && me.name) {
+    if (me.roomId && me.name && (me.joined || me.autoRejoin)) {
       send({ type: 'join-room', roomId: me.roomId, playerId: me.id, name: me.name, teamIndex: me.teamIndex });
+      render();
+      return;
+    }
+    if (me.roomId && !me.isAdmin && !me.joined) {
       render();
     }
   };
@@ -476,6 +491,9 @@ function resetLocalRoom() {
   me.roomId = null;
   me.adminToken = null;
   me.joined = false;
+  me.autoRejoin = false;
+  me.peekRequested = false;
+  me.joining = false;
   me.teamIndex = null;
   editingCats = null;
   serverState = null;
@@ -500,8 +518,17 @@ function handleMessage(m) {
     saveAdminBackup();
     return;
   }
+  if (m.type === 'peek-state') {
+    serverState = m.state;
+    me.peekRequested = false;
+    render();
+    return;
+  }
   if (m.type === 'joined') {
-    me.isAdmin = false; me.joined = true;
+    me.isAdmin = false;
+    me.joined = true;
+    me.joining = false;
+    me.autoRejoin = false;
     savePlayerSession();
     return;
   }
@@ -512,13 +539,16 @@ function handleMessage(m) {
   }
   if (m.type === 'error') {
     toast(m.message);
+    me.peekRequested = false;
+    me.joining = false;
     if (String(m.message).indexOf('ведущего') !== -1) {
       localStorage.removeItem(ADMIN_KEY);
       me.isAdmin = false; me.roomId = null; me.adminToken = null; editingCats = null;
       render();
     } else if (String(m.message).indexOf('Комната не найдена') !== -1) {
       localStorage.removeItem(PLAYER_KEY);
-      me.roomId = null; me.joined = false;
+      me.roomId = null; me.joined = false; me.autoRejoin = false; me.teamIndex = null;
+      serverState = null;
       render();
     }
     return;
@@ -640,11 +670,11 @@ function render() {
     return;
   }
   if (!me.roomId && !serverState) { renderEntry(app); return; }
+  if (!me.isAdmin && !me.joined && !me.autoRejoin) { renderJoin(app); return; }
   if (!serverState) {
     app.innerHTML = '<div class="card glass center"><h1><span class="star">✦</span> Своя игра <span class="star">✦</span></h1><p class="opacity">Синхронизация…</p></div>';
     return;
   }
-  if (!me.isAdmin && !me.joined) { renderJoin(app); return; }
   if (serverState.phase === 'lobby') { renderLobby(app); return; }
   renderGame(app);
 }
@@ -667,17 +697,28 @@ function joinByCode() {
   const el = $('joinCode');
   const code = (el ? el.value : '').trim().toUpperCase();
   if (!code) { toast('Введите код комнаты'); return; }
-  me.roomId = code; me.joined = false; render();
+  me.roomId = code;
+  me.joined = false;
+  me.autoRejoin = false;
+  me.peekRequested = false;
+  me.joining = false;
+  me.teamIndex = null;
+  serverState = null;
+  render();
 }
 
 /* ================== ПРИСОЕДИНЕНИЕ ================== */
 function renderJoin(app) {
   const s = serverState;
   if (!s) {
-    send({ type: 'join-room', roomId: me.roomId, playerId: me.id, name: me.name || TG_NAME || 'Игрок', teamIndex: me.teamIndex == null ? 0 : me.teamIndex });
-    app.innerHTML = '<div class="card glass center"><p class="opacity">Входим в комнату…</p></div>';
+    if (!me.peekRequested) {
+      me.peekRequested = true;
+      send({ type: 'peek-room', roomId: me.roomId });
+    }
+    app.innerHTML = '<div class="card glass center"><p class="opacity">Загрузка комнаты…</p></div>';
     return;
   }
+  me.peekRequested = false;
   const teams = s.teams;
   const nameValue = me.name || TG_NAME || 'Игрок';
   app.innerHTML =
@@ -1249,6 +1290,7 @@ if (savedPlayerInit && savedPlayerInit.roomId) {
   me.roomId = savedPlayerInit.roomId;
   me.name = savedPlayerInit.name || TG_NAME || 'Игрок';
   me.teamIndex = (typeof savedPlayerInit.teamIndex === 'number') ? savedPlayerInit.teamIndex : null;
+  me.autoRejoin = true;
 }
 if (startRoom) {
   const sr = String(startRoom).toUpperCase();
@@ -1256,6 +1298,9 @@ if (startRoom) {
     me.roomId = sr;
     me.teamIndex = null;
     me.joined = false;
+    me.autoRejoin = false;
+    me.peekRequested = false;
+    me.joining = false;
     me.name = TG_NAME || me.name || '';
   }
 }
