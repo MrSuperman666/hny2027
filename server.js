@@ -376,7 +376,6 @@ wss.on('connection', (ws) => {
       const q = findQuestion(room, m.catId, m.qId);
       if (!q) return;
       const cat = room.categories.find(c => c.id === m.catId);
-      room.usedQuestions.add(key);
       room.currentQuestion = {
         catId: m.catId, qId: m.qId,
         value: q.value, q: q.q, a: q.a,
@@ -401,14 +400,17 @@ wss.on('connection', (ws) => {
       if (room.buzzes.some(b => b.playerId === ws.playerId)) return;
 
       const now = Date.now();
-      room.buzzes.push({
+      const newBuzz = {
         playerId: ws.playerId, teamIndex: player.teamIndex,
         name: player.name, timestamp: now, seq: ++buzzSeq
-      });
+      };
+      room.buzzes.push(newBuzz);
       room.buzzes.sort((a, b) => a.timestamp - b.timestamp || a.seq - b.seq);
       for (const client of room.clients) if (client.isAdmin && client.readyState === 1) send(client, { type:'ready-signal', playerName:player.name });
+      // После неверного ответа buzzWinner сбрасывается, но история нажатий остаётся.
+      // Победителем должен стать новый игрок, а не первый из истории предыдущей попытки.
       if (!room.buzzWinner) {
-        room.buzzWinner = room.buzzes[0];
+        room.buzzWinner = newBuzz;
         room.qPhase = 'buzzed';
       }
       broadcast(room, { type: 'state' });
@@ -417,16 +419,20 @@ wss.on('connection', (ws) => {
 
     if (m.type === 'verdict' && ws.isAdmin) {
       if (!room.buzzWinner || !room.currentQuestion) return;
-      const teamIdx = room.buzzWinner.teamIndex;
+      const teamIdx = Number(room.buzzWinner.teamIndex);
+      const points = Math.max(0, Number(room.currentQuestion.value) || 0);
+      if (!room.teams[teamIdx]) return;
       if (m.correct) {
-        room.teams[teamIdx].score += room.currentQuestion.value;
+        room.teams[teamIdx].score = (Number(room.teams[teamIdx].score) || 0) + points;
+        room.usedQuestions.add(room.currentQuestion.catId + '-' + room.currentQuestion.qId);
         room.qPhase = 'answered';
         room.answerShown = true;
       } else {
-        room.teams[teamIdx].score -= room.currentQuestion.value;
+        room.teams[teamIdx].score = (Number(room.teams[teamIdx].score) || 0) - points;
         room.lockedTeams.add(teamIdx);
         room.buzzWinner = null;
         if (room.lockedTeams.size >= room.teams.length) {
+          room.usedQuestions.add(room.currentQuestion.catId + '-' + room.currentQuestion.qId);
           room.qPhase = 'answered';
           room.answerShown = true;
         } else {
@@ -438,6 +444,7 @@ wss.on('connection', (ws) => {
     }
 
     if (m.type === 'reveal-answer' && ws.isAdmin) {
+      if (room.currentQuestion) room.usedQuestions.add(room.currentQuestion.catId + '-' + room.currentQuestion.qId);
       room.answerShown = true;
       room.qPhase = 'answered';
       broadcast(room, { type: 'state' });
