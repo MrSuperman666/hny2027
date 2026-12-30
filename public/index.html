@@ -362,13 +362,15 @@
   .room-exit-btn:active { transform:scale(.97); }
   @media (max-width:480px) { .room-exit-btn { top:calc(env(safe-area-inset-top, 0px) + 54px); right:8px; padding:8px 11px; font-size:.76rem; } }
   @media (max-width:480px) { .board { gap:5px; } .cat-head { padding:6px 2px; min-height:54px; font-size:.62rem; overflow-wrap:anywhere; } .cell.orn { font-size:.88rem; } .screen { padding:108px 10px calc(34px + env(safe-area-inset-bottom, 0px)); } h1 { font-size:1.55rem; } .card { padding:14px; } .room-code .code { font-size:2rem; letter-spacing:5px; } .template-item { align-items:flex-start; flex-wrap:wrap; } .template-actions { width:100%; } .template-actions .btn { flex:1; } .buzz-btn { width:clamp(104px, 30vw, 142px); height:clamp(104px, 30vw, 142px); font-size:1.02rem; border-width:3px; } .buzz-wrap { padding:5px 0; } .q-media img { max-height:34vh; } }
-  /* Compact fixed action bar: keep the question visible while the ready button stays reachable. */
-  .buzz-wrap.sticky-buzz { position:fixed; z-index:30; left:0; right:0; bottom:0; display:flex; justify-content:center; padding:10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); margin:0; pointer-events:none; background:linear-gradient(180deg, rgba(7,10,20,0), rgba(7,10,20,.94) 24%, rgba(7,10,20,.98)); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
-  .buzz-wrap.sticky-buzz .buzz-btn { pointer-events:auto; width:min(100%, 360px); height:56px; min-height:56px; border-radius:17px; font-size:1rem; border-width:2px; box-shadow:0 6px 24px rgba(16,185,129,.28); }
-  body.has-sticky-buzz .screen { padding-bottom:calc(92px + env(safe-area-inset-bottom, 0px)); }
-  .game-top-actions { display:flex; align-items:center; justify-content:flex-end; gap:7px; flex-wrap:wrap; }
+  /* Keep the classic round ready button in normal flow so it never covers question text or images. */
+  .buzz-wrap { text-align:center; padding:16px 0 8px; }
+  .buzz-wrap .buzz-btn { display:inline-flex; align-items:center; justify-content:center; }
+  body.has-sticky-buzz .screen { padding-bottom:90px; }
+  .game-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; min-width:0; }
+  .game-topbar h1 { margin:0; font-size:1.35rem; text-align:left; flex:1; min-width:0; }
+  .game-top-actions { display:flex; align-items:center; justify-content:flex-end; gap:7px; flex-wrap:nowrap; flex-shrink:0; }
   .game-top-actions .btn { white-space:nowrap; }
-  @media (max-width:480px) { .game-top-actions { gap:5px; } .game-top-actions .btn { padding:7px 9px; font-size:.72rem; } .buzz-wrap.sticky-buzz { padding-left:12px; padding-right:12px; } .buzz-wrap.sticky-buzz .buzz-btn { height:52px; min-height:52px; } body.has-sticky-buzz .screen { padding-bottom:calc(84px + env(safe-area-inset-bottom, 0px)); } }
+  @media (max-width:480px) { .game-topbar { gap:6px; } .game-topbar h1 { font-size:1.12rem; letter-spacing:0; } .game-top-actions { gap:5px; } .game-top-actions .btn { padding:7px 9px; font-size:.72rem; } .buzz-wrap .buzz-btn { width:clamp(104px, 30vw, 142px); height:clamp(104px, 30vw, 142px); font-size:1.02rem; } }
   .toast {
     position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(20px);
     padding: 12px 24px; border-radius: 30px;
@@ -629,9 +631,8 @@ function toast(text) {
 function addRoomExitButton() {
   const app = $('app');
   if (!app || !me.roomId) return;
-  // On the host's game board, both navigation actions live in the same inline header.
-  // Avoid a floating exit button overlapping the editor button on mobile.
-  if (me.isAdmin && serverState && serverState.phase !== 'lobby' && serverState.phase !== 'finished' && !serverState.currentQuestion) {
+  // All in-game screens render navigation inline, so never float an exit button over team names or question content.
+  if (serverState && me.roomId && serverState.phase !== 'lobby') {
     const old = $('roomExitBtn'); if (old) old.remove();
     return;
   }
@@ -1119,14 +1120,20 @@ function renderScoreboard(s) {
 }
 function adjustScore(i, delta) { send({ type: 'adjust-score', teamIndex: i, delta: delta }); }
 const ORN_COLORS = ['#e63946', '#2a9d8f', '#ffd76a', '#8b5cf6', '#f97316'];
+function renderGameTopbar() {
+  return '<div class="game-topbar">' +
+    '<h1><span class="star">✦</span> Своя игра</h1>' +
+    '<div class="game-top-actions">' +
+      (me.isAdmin ? '<button class="btn ghost sm" onclick="backToEditor()">← Редактор</button>' : '') +
+      '<button class="btn ghost sm" onclick="exitRoom()">↩ Выйти</button>' +
+    '</div>' +
+  '</div>';
+}
 function renderBoard(app, s) {
   const cats = s.categories;
   const cols = Math.max(cats.length, 1);
   app.innerHTML =
-    '<div class="flex-row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px">' +
-      '<h1 style="margin:0; font-size:1.35rem; text-align:left; flex:1; min-width:0"><span class="star">✦</span> Своя игра</h1>' +
-      (me.isAdmin ? '<div class="game-top-actions"><button class="btn ghost sm" onclick="backToEditor()">← Редактор</button><button class="btn ghost sm" onclick="exitRoom()">↩ Выйти</button></div>' : '') +
-    '</div>' +
+    renderGameTopbar() +
     renderScoreboard(s) +
     '<div class="board-stage">' +
       '<div class="board" style="grid-template-columns: repeat(' + cols + ', minmax(0, 1fr))">' +
@@ -1171,8 +1178,9 @@ function renderQuestion(app, s) {
     ? (me.isAdmin && q.mediaUrl ? '<div class="q-media"><audio controls preload="metadata" src="' + esc(q.mediaUrl) + '"></audio></div>' : '<div class="audio-host-note">🎧 <b>Аудиовопрос</b><div class="small opacity mt">Слушайте аудио у ведущего</div></div>')
     : (q.mediaUrl ? '<div class="q-media"><img src="' + esc(q.mediaUrl) + '" alt=""></div>' : '');
   app.innerHTML =
+    renderGameTopbar() +
     renderScoreboard(s) +
-    '<div class="card glass">' +
+    '<div class="card glass question-card">' +
       '<div class="q-meta">' + esc(q.catName) + ' · ' + q.value + ' очков</div>' +
       mediaHtml +
       (q.q ? '<div class="q-text">' + esc(q.q) + '</div>' : '') +
@@ -1224,9 +1232,8 @@ function renderPlayerQuestion(s, q, myTeamLocked, buzzOpen, iBuzzed, winner) {
   } else if (iBuzzed) {
     html += '<div class="buzz-status info">Вы нажали. Ждём вердикт ведущего…</div>';
   } else if (buzzOpen) {
-    html += '<div class="buzz-wrap sticky-buzz"><button class="buzz-btn" onclick="buzz()">Я ГОТОВ!</button></div>' +
+    html += '<div class="buzz-wrap"><button class="buzz-btn" onclick="buzz()">Я ГОТОВ!</button></div>' +
       '<div class="center opacity small">Нажмите, если знаете ответ</div>';
-    document.body.classList.add('has-sticky-buzz');
   } else {
     html += '<div class="buzz-status info">Ожидание…</div>';
   }
@@ -1243,6 +1250,7 @@ function backToEditor() {
 function renderFinished(app, s) {
   const sorted = s.teams.slice().sort((a, b) => b.score - a.score);
   app.innerHTML =
+    renderGameTopbar() +
     '<div class="card glass">' +
       '<div class="hero"><div class="stars-line">✦ ✦ ✦</div><div class="big-tree">🏆</div></div>' +
       '<h1><span class="star">✦</span> Игра завершена <span class="star">✦</span></h1>' +
