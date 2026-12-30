@@ -172,6 +172,17 @@ function findQuestion(room, catId, qId) {
   return cat && cat.questions.find(q => q.id === qId);
 }
 
+function updatePlayerConnection(room, playerId) {
+  if (!room || !playerId) return;
+  // A Mini App can reconnect before its previous socket's close event fires.
+  // Keep the player online while any live socket for the same player remains.
+  const hasLiveSocket = [...room.clients].some(client =>
+    client !== null && client.readyState === 1 && !client.isAdmin && client.playerId === playerId && client.roomId === room.id
+  );
+  const player = room.players.get(playerId);
+  if (player) player.connected = hasLiveSocket;
+}
+
 wss.on('connection', (ws) => {
   ws.roomId = null; ws.playerId = null; ws.isAdmin = false;
 
@@ -223,7 +234,7 @@ wss.on('connection', (ws) => {
       if (room) {
         room.clients.delete(ws);
         if (!ws.isAdmin && ws.playerId && room.players.has(ws.playerId)) {
-          room.players.get(ws.playerId).connected = false;
+          updatePlayerConnection(room, ws.playerId);
         }
         persistStore();
         broadcast(room, { type: 'state' });
@@ -457,7 +468,7 @@ wss.on('connection', (ws) => {
     room.clients.delete(ws);
     if (!ws.isAdmin && ws.playerId) {
       const p = room.players.get(ws.playerId);
-      if (p) p.connected = false;
+      if (p) updatePlayerConnection(room, ws.playerId);
       broadcast(room, { type: 'state' });
     }
   });

@@ -362,9 +362,13 @@
   .room-exit-btn:active { transform:scale(.97); }
   @media (max-width:480px) { .room-exit-btn { top:calc(env(safe-area-inset-top, 0px) + 54px); right:8px; padding:8px 11px; font-size:.76rem; } }
   @media (max-width:480px) { .board { gap:5px; } .cat-head { padding:6px 2px; min-height:54px; font-size:.62rem; overflow-wrap:anywhere; } .cell.orn { font-size:.88rem; } .screen { padding:108px 10px calc(34px + env(safe-area-inset-bottom, 0px)); } h1 { font-size:1.55rem; } .card { padding:14px; } .room-code .code { font-size:2rem; letter-spacing:5px; } .template-item { align-items:flex-start; flex-wrap:wrap; } .template-actions { width:100%; } .template-actions .btn { flex:1; } .buzz-btn { width:clamp(104px, 30vw, 142px); height:clamp(104px, 30vw, 142px); font-size:1.02rem; border-width:3px; } .buzz-wrap { padding:5px 0; } .q-media img { max-height:34vh; } }
-  .buzz-wrap.sticky-buzz { position:fixed; z-index:30; left:0; right:0; bottom:calc(env(safe-area-inset-bottom, 0px) + 8px); display:flex; justify-content:center; padding:8px 12px 10px; margin:0; pointer-events:none; background:linear-gradient(180deg, transparent, rgba(7,10,20,.78) 28%, rgba(7,10,20,.94)); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
-  .buzz-wrap.sticky-buzz .buzz-btn { pointer-events:auto; width:clamp(104px, 30vw, 142px); height:clamp(104px, 30vw, 142px); font-size:1.02rem; }
-  body.has-sticky-buzz .screen { padding-bottom:calc(180px + env(safe-area-inset-bottom, 0px)); }
+  /* Compact fixed action bar: keep the question visible while the ready button stays reachable. */
+  .buzz-wrap.sticky-buzz { position:fixed; z-index:30; left:0; right:0; bottom:0; display:flex; justify-content:center; padding:10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); margin:0; pointer-events:none; background:linear-gradient(180deg, rgba(7,10,20,0), rgba(7,10,20,.94) 24%, rgba(7,10,20,.98)); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+  .buzz-wrap.sticky-buzz .buzz-btn { pointer-events:auto; width:min(100%, 360px); height:56px; min-height:56px; border-radius:17px; font-size:1rem; border-width:2px; box-shadow:0 6px 24px rgba(16,185,129,.28); }
+  body.has-sticky-buzz .screen { padding-bottom:calc(92px + env(safe-area-inset-bottom, 0px)); }
+  .game-top-actions { display:flex; align-items:center; justify-content:flex-end; gap:7px; flex-wrap:wrap; }
+  .game-top-actions .btn { white-space:nowrap; }
+  @media (max-width:480px) { .game-top-actions { gap:5px; } .game-top-actions .btn { padding:7px 9px; font-size:.72rem; } .buzz-wrap.sticky-buzz { padding-left:12px; padding-right:12px; } .buzz-wrap.sticky-buzz .buzz-btn { height:52px; min-height:52px; } body.has-sticky-buzz .screen { padding-bottom:calc(84px + env(safe-area-inset-bottom, 0px)); } }
   .toast {
     position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(20px);
     padding: 12px 24px; border-radius: 30px;
@@ -625,6 +629,12 @@ function toast(text) {
 function addRoomExitButton() {
   const app = $('app');
   if (!app || !me.roomId) return;
+  // On the host's game board, both navigation actions live in the same inline header.
+  // Avoid a floating exit button overlapping the editor button on mobile.
+  if (me.isAdmin && serverState && serverState.phase !== 'lobby' && serverState.phase !== 'finished' && !serverState.currentQuestion) {
+    const old = $('roomExitBtn'); if (old) old.remove();
+    return;
+  }
   if ($('roomExitBtn')) return;
   const btn = document.createElement('button');
   btn.id = 'roomExitBtn';
@@ -1113,9 +1123,9 @@ function renderBoard(app, s) {
   const cats = s.categories;
   const cols = Math.max(cats.length, 1);
   app.innerHTML =
-    '<div class="flex-row" style="justify-content:space-between; margin-bottom:10px">' +
-      '<h1 style="margin:0; font-size:1.35rem"><span class="star">✦</span> Своя игра</h1>' +
-      (me.isAdmin ? '<button class="btn ghost sm" onclick="backToEditor()">← Редактор</button>' : '') +
+    '<div class="flex-row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px">' +
+      '<h1 style="margin:0; font-size:1.35rem; text-align:left; flex:1; min-width:0"><span class="star">✦</span> Своя игра</h1>' +
+      (me.isAdmin ? '<div class="game-top-actions"><button class="btn ghost sm" onclick="backToEditor()">← Редактор</button><button class="btn ghost sm" onclick="exitRoom()">↩ Выйти</button></div>' : '') +
     '</div>' +
     renderScoreboard(s) +
     '<div class="board-stage">' +
