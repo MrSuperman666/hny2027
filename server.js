@@ -6,7 +6,7 @@ const path = require('path');
 const fs = require('fs');
 
 const app = express();
-app.use(express.json({ limit: '40mb' }));
+app.use(express.json({ limit: '100mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const uploadsDir = path.join(__dirname, 'public', 'uploads');
@@ -25,13 +25,17 @@ app.post('/upload', (req, res) => {
     if (!data || typeof data !== 'string') return res.status(400).json({ error: 'no data' });
     const cleanMime = String(mime || '').toLowerCase().split(';')[0].trim();
     const isImage = ['image/jpeg','image/png','image/webp','image/gif'].includes(cleanMime);
+    // iPhone often supplies audio as a video container (video/quicktime or video/mp4).
+    // Keep the original container; browsers can play its audio track through <audio>.
+    const videoAudioMimes = ['video/mp4','video/quicktime','video/x-m4v','video/webm','video/3gpp','video/3gpp2'];
     const isAudio = cleanMime.startsWith('audio/');
-    if (!isImage && !isAudio) return res.status(415).json({ error: 'unsupported media type' });
+    const isVideoContainer = videoAudioMimes.includes(cleanMime);
+    if (!isImage && !isAudio && !isVideoContainer) return res.status(415).json({ error: 'unsupported media type: ' + (cleanMime || 'unknown') });
     const buf = Buffer.from(data, 'base64');
-    const maxBytes = isImage ? 8 * 1024 * 1024 : 15 * 1024 * 1024;
-    if (!buf.length || buf.length > maxBytes) return res.status(413).json({ error: 'file too large or empty' });
-    const extMap = { 'image/jpeg':'.jpg', 'image/png':'.png', 'image/webp':'.webp', 'image/gif':'.gif', 'audio/mpeg':'.mp3', 'audio/mp4':'.m4a', 'audio/aac':'.aac', 'audio/ogg':'.ogg', 'audio/wav':'.wav', 'audio/webm':'.webm', 'audio/x-wav':'.wav' };
-    const ext = extMap[cleanMime] || (isAudio ? '.audio' : '.img');
+    const maxBytes = isImage ? 8 * 1024 * 1024 : 60 * 1024 * 1024;
+    if (!buf.length || buf.length > maxBytes) return res.status(413).json({ error: 'Файл пустой или больше лимита 60 МБ' });
+    const extMap = { 'image/jpeg':'.jpg', 'image/png':'.png', 'image/webp':'.webp', 'image/gif':'.gif', 'audio/mpeg':'.mp3', 'audio/mp4':'.m4a', 'audio/aac':'.aac', 'audio/ogg':'.ogg', 'audio/wav':'.wav', 'audio/x-wav':'.wav', 'audio/webm':'.webm', 'video/mp4':'.mp4', 'video/quicktime':'.mov', 'video/x-m4v':'.m4v', 'video/webm':'.webm', 'video/3gpp':'.3gp', 'video/3gpp2':'.3g2' };
+    const ext = extMap[cleanMime] || (isAudio ? '.audio' : (isVideoContainer ? '.media' : '.img'));
     const name = uid() + ext;
     fs.writeFileSync(path.join(uploadsDir, name), buf, { flag:'wx' });
     res.json({ url: '/uploads/' + name });

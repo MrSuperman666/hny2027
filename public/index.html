@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>🎄 Своя игра</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -245,7 +245,7 @@
     box-shadow: 0 0 20px rgba(255,215,106,0.12);
   }
   .q-media { margin-bottom: 14px; text-align: center; }
-  .q-media img { max-width: 100%; max-height: 340px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  .q-media img { display:block; width:auto; max-width:100%; max-height:min(38vh, 300px); object-fit:contain; margin:0 auto; border-radius:16px; box-shadow:0 10px 30px rgba(0,0,0,.5); }
   .q-media audio { width: 100%; }
   .buzz-wrap { text-align: center; padding: 24px 0 14px; }
   .buzz-btn {
@@ -358,10 +358,13 @@
   .audio-host-note { padding:14px; border-radius:14px; background:rgba(85,230,165,.09); border:1px solid rgba(85,230,165,.28); text-align:center; }
   .host-answer { background:linear-gradient(120deg,rgba(255,209,102,.15),rgba(255,209,102,.04)); border:1px solid rgba(255,209,102,.38); border-radius:14px; padding:13px 15px; margin:0 0 15px; }
   .host-answer .answer-label { color:var(--gold); font-size:.72rem; text-transform:uppercase; letter-spacing:1.2px; font-weight:900; margin-bottom:5px; }
-  .room-exit-btn { position:fixed; top:calc(env(safe-area-inset-top, 0px) + 10px); right:12px; z-index:1000; border:1px solid rgba(255,255,255,.18); border-radius:999px; padding:9px 13px; background:rgba(20,25,35,.88); color:#fff; font:600 .82rem/1.1 inherit; box-shadow:0 6px 24px rgba(0,0,0,.24); backdrop-filter:blur(12px); cursor:pointer; }
+  .room-exit-btn { position:fixed; top:calc(env(safe-area-inset-top, 0px) + 52px); right:12px; z-index:1000; border:1px solid rgba(255,255,255,.18); border-radius:999px; padding:9px 13px; background:rgba(20,25,35,.92); color:#fff; font:600 .82rem/1.1 inherit; box-shadow:0 6px 24px rgba(0,0,0,.24); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); cursor:pointer; }
   .room-exit-btn:active { transform:scale(.97); }
-  @media (max-width:480px) { .room-exit-btn { top:calc(env(safe-area-inset-top, 0px) + 8px); right:8px; padding:8px 11px; font-size:.76rem; } }
-  @media (max-width:480px) { .board { gap:5px; } .cat-head { padding:6px 2px; min-height:54px; font-size:.62rem; overflow-wrap:anywhere; } .cell.orn { font-size:.88rem; } .screen { padding:78px 10px 36px; } h1 { font-size:1.55rem; } .card { padding:14px; } .room-code .code { font-size:2rem; letter-spacing:5px; } .template-item { align-items:flex-start; flex-wrap:wrap; } .template-actions { width:100%; } .template-actions .btn { flex:1; } .buzz-btn { width:180px; height:180px; } }
+  @media (max-width:480px) { .room-exit-btn { top:calc(env(safe-area-inset-top, 0px) + 54px); right:8px; padding:8px 11px; font-size:.76rem; } }
+  @media (max-width:480px) { .board { gap:5px; } .cat-head { padding:6px 2px; min-height:54px; font-size:.62rem; overflow-wrap:anywhere; } .cell.orn { font-size:.88rem; } .screen { padding:108px 10px calc(34px + env(safe-area-inset-bottom, 0px)); } h1 { font-size:1.55rem; } .card { padding:14px; } .room-code .code { font-size:2rem; letter-spacing:5px; } .template-item { align-items:flex-start; flex-wrap:wrap; } .template-actions { width:100%; } .template-actions .btn { flex:1; } .buzz-btn { width:clamp(104px, 30vw, 142px); height:clamp(104px, 30vw, 142px); font-size:1.02rem; border-width:3px; } .buzz-wrap { padding:5px 0; } .q-media img { max-height:34vh; } }
+  .buzz-wrap.sticky-buzz { position:fixed; z-index:30; left:0; right:0; bottom:calc(env(safe-area-inset-bottom, 0px) + 8px); display:flex; justify-content:center; padding:8px 12px 10px; margin:0; pointer-events:none; background:linear-gradient(180deg, transparent, rgba(7,10,20,.78) 28%, rgba(7,10,20,.94)); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+  .buzz-wrap.sticky-buzz .buzz-btn { pointer-events:auto; width:clamp(104px, 30vw, 142px); height:clamp(104px, 30vw, 142px); font-size:1.02rem; }
+  body.has-sticky-buzz .screen { padding-bottom:calc(180px + env(safe-area-inset-bottom, 0px)); }
   .toast {
     position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(20px);
     padding: 12px 24px; border-radius: 30px;
@@ -400,6 +403,7 @@ const TG_NAME = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user)
 
 const ADMIN_KEY = 'jeopardy_admin_v2';
 const PLAYER_KEY = 'jeopardy_player_v2';
+const LAST_SESSION_KEY = 'jeopardy_last_session_v1';
 
 /* ================== СОСТОЯНИЕ ================== */
 let ws = null;
@@ -457,6 +461,7 @@ function saveAdminBackup() {
     localStorage.setItem(ADMIN_KEY, JSON.stringify({
       roomId: me.roomId, adminToken: me.adminToken, categories: cats, teams: teams
     }));
+    localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ role:'admin', roomId:me.roomId, adminToken:me.adminToken }));
   } catch (e) {}
 }
 function savePlayerSession() {
@@ -465,6 +470,7 @@ function savePlayerSession() {
     localStorage.setItem(PLAYER_KEY, JSON.stringify({
       roomId: me.roomId, name: me.name || TG_NAME || 'Игрок', teamIndex: me.teamIndex
     }));
+    localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ role:'player', roomId:me.roomId, name:me.name || TG_NAME || 'Игрок', teamIndex:me.teamIndex }));
   } catch (e) {}
 }
 
@@ -632,6 +638,9 @@ function exitRoom() {
   // Отключаемся от комнаты, но не удаляем сохранённые шаблоны и бэкап ведущего.
   send({ type: 'leave-room' });
   if (!me.isAdmin) localStorage.removeItem(PLAYER_KEY);
+  // Помечаем выход намеренным: не возвращаем автоматически в комнату,
+  // но сохраняем резервную копию ведущего для кнопки «Продолжить свою комнату».
+  localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ role:'none' }));
   me.isAdmin = false;
   me.roomId = null;
   me.adminToken = null;
@@ -669,6 +678,7 @@ function resumeAdminRoom() {
 
 /* ================== РОУТЕР ================== */
 function render() {
+  document.body.classList.remove('has-sticky-buzz');
   const app = $('app');
   if (!wsReady && !serverState) {
     app.innerHTML = '<div class="card glass center"><h1><span class="star">✦</span> Своя игра <span class="star">✦</span></h1><p class="opacity">Подключение…</p></div>';
@@ -1008,7 +1018,7 @@ function clearAnswerMedia(ci, qi) {
 function pickMedia(ci, qi, type) {
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = (type === 'image' || type === 'answer-image') ? 'image/*' : 'audio/*';
+  input.accept = (type === 'image' || type === 'answer-image') ? 'image/*' : 'audio/*,video/*,.m4a,.mp3,.aac,.wav,.caf,.mov,.mp4,.m4v';
   input.onchange = () => { if (input.files && input.files[0]) uploadMedia(ci, qi, input.files[0], type); };
   input.click();
 }
@@ -1039,21 +1049,31 @@ function readFileForUpload(file, type, cb) {
   reader.readAsDataURL(file);
 }
 function uploadMedia(ci, qi, file, type) {
+  const isImageUpload = type === 'image' || type === 'answer-image';
+  if (!isImageUpload && file.size > 60 * 1024 * 1024) { toast('Файл больше 60 МБ. Выберите более короткое аудио/видео.'); return; }
   toast('Загрузка...');
-  readFileForUpload(file, (type === 'answer-image' ? 'image' : type), (base64, mime) => {
+  readFileForUpload(file, isImageUpload ? 'image' : 'audio', (base64, mime) => {
+    const ext = String(file.name || '').toLowerCase().split('.').pop();
+    const extMime = ({ m4a:'audio/mp4', mp3:'audio/mpeg', aac:'audio/aac', wav:'audio/wav', caf:'audio/x-caf', ogg:'audio/ogg', oga:'audio/ogg', webm:'audio/webm', mp4:'video/mp4', mov:'video/quicktime', m4v:'video/x-m4v', '3gp':'video/3gpp', '3g2':'video/3gpp2' })[ext];
+    const chosenMime = isImageUpload ? mime : ((file.type && /^(audio|video)\//i.test(file.type)) ? file.type : (extMime || mime || 'audio/mp4'));
     fetch('/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: type === 'image' ? 'image.jpg' : file.name, mime: mime, data: base64 })
-    }).then(r => r.json()).then(res => {
+      body: JSON.stringify({ filename: isImageUpload ? 'image.jpg' : file.name, mime: chosenMime, data: base64 })
+    }).then(async r => {
+      const body = await r.text();
+      let res; try { res = JSON.parse(body); } catch (_) { res = { error: body || ('HTTP ' + r.status) }; }
+      if (!r.ok && !res.error) res.error = 'HTTP ' + r.status;
+      return res;
+    }).then(res => {
       if (res && res.url) {
         if (type === 'answer-image') { editingCats[ci].questions[qi].answerMediaUrl = res.url; editingCats[ci].questions[qi].answerMediaType = 'image'; }
         else { editingCats[ci].questions[qi].mediaUrl = res.url; editingCats[ci].questions[qi].mediaType = type; }
         syncEditor();
         renderEditor();
         toast(type === 'answer-image' ? 'Фото ответа добавлено' : (type === 'image' ? 'Фото вопроса добавлено' : 'Аудио добавлено'));
-      } else toast('Ошибка загрузки');
-    }).catch(() => toast('Ошибка сети при загрузке'));
+      } else toast('Не удалось загрузить: ' + String(res.error || 'неизвестная ошибка').replace(/<[^>]*>/g, '').slice(0, 130));
+    }).catch(err => { console.error('Media upload failed:', err); toast('Ошибка сети/лимита при загрузке. Попробуйте файл меньше 60 МБ'); });
   });
 }
 function copyLink() {
@@ -1127,6 +1147,7 @@ function renderCells(cats, s) {
 }
 function openQuestion(catId, qId) { send({ type: 'open-question', catId: catId, qId: qId }); }
 function renderQuestion(app, s) {
+  document.body.classList.remove('has-sticky-buzz');
   const q = s.currentQuestion;
   const myTeam = me.teamIndex;
   const myTeamLocked = myTeam !== null && s.lockedTeams.indexOf(myTeam) !== -1;
@@ -1193,8 +1214,9 @@ function renderPlayerQuestion(s, q, myTeamLocked, buzzOpen, iBuzzed, winner) {
   } else if (iBuzzed) {
     html += '<div class="buzz-status info">Вы нажали. Ждём вердикт ведущего…</div>';
   } else if (buzzOpen) {
-    html += '<div class="buzz-wrap"><button class="buzz-btn" onclick="buzz()">Я ГОТОВ!</button></div>' +
+    html += '<div class="buzz-wrap sticky-buzz"><button class="buzz-btn" onclick="buzz()">Я ГОТОВ!</button></div>' +
       '<div class="center opacity small">Нажмите, если знаете ответ</div>';
+    document.body.classList.add('has-sticky-buzz');
   } else {
     html += '<div class="buzz-status info">Ожидание…</div>';
   }
@@ -1232,16 +1254,30 @@ function renderFinished(app, s) {
 const urlParams = new URLSearchParams(location.search);
 const startRoom = urlParams.get('room') || (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param);
 
-// Старые сессии сохраняются, но не открываются автоматически: сначала показываем главный экран.
-// Вход по ссылке с параметром room по-прежнему поддерживается.
+// Восстанавливаем последнюю активную сессию после случайного закрытия Mini App.
+// Явная ссылка с параметром room имеет приоритет над сохранённой сессией.
 if (startRoom) {
-  const sr = String(startRoom).toUpperCase();
-  if (me.roomId !== sr) {
-    me.roomId = sr;
-    me.teamIndex = null;
-    me.joined = false;
-    me.name = TG_NAME || me.name || '';
-  }
+  me.roomId = String(startRoom).toUpperCase();
+  me.isAdmin = false; me.adminToken = null; me.teamIndex = null; me.joined = false;
+  me.name = TG_NAME || me.name || '';
+} else {
+  try {
+    const last = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) || 'null');
+    const legacyPlayer = JSON.parse(localStorage.getItem(PLAYER_KEY) || 'null');
+    const legacyAdmin = JSON.parse(localStorage.getItem(ADMIN_KEY) || 'null');
+    const session = last || (legacyPlayer && { role:'player', ...legacyPlayer }) || (legacyAdmin && { role:'admin', ...legacyAdmin });
+    if (session && session.roomId) {
+      me.roomId = session.roomId;
+      if (session.role === 'admin' && session.adminToken) {
+        me.isAdmin = true; me.adminToken = session.adminToken;
+        if (legacyAdmin) editingCats = legacyAdmin.categories || null;
+      } else {
+        me.isAdmin = false; me.joined = true;
+        me.name = session.name || TG_NAME || 'Игрок';
+        me.teamIndex = Number.isInteger(session.teamIndex) ? session.teamIndex : null;
+      }
+    }
+  } catch (e) { console.warn('Could not restore previous room session', e); }
 }
 
 render();
