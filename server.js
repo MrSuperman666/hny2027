@@ -207,6 +207,28 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (m.type === 'check-room') {
+      const room = rooms.get(String(m.roomId || '').toUpperCase());
+      if (!room) { send(ws, { type: 'error', message: 'Комната не найдена' }); return; }
+      send(ws, { type: 'room-preview', state: stateFor(room, false) });
+      return;
+    }
+
+    if (m.type === 'leave-room') {
+      const room = ws.roomId ? rooms.get(ws.roomId) : null;
+      if (room) {
+        room.clients.delete(ws);
+        if (!ws.isAdmin && ws.playerId && room.players.has(ws.playerId)) {
+          room.players.get(ws.playerId).connected = false;
+        }
+        persistStore();
+        broadcast(room, { type: 'state' });
+      }
+      ws.roomId = null; ws.playerId = null; ws.isAdmin = false;
+      send(ws, { type: 'left-room' });
+      return;
+    }
+
     if (m.type === 'join-room') {
       const room = rooms.get(m.roomId);
       if (!room) { send(ws, { type: 'error', message: 'Комната не найдена' }); return; }

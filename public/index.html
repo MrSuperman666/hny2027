@@ -355,6 +355,9 @@
   .audio-host-note { padding:14px; border-radius:14px; background:rgba(85,230,165,.09); border:1px solid rgba(85,230,165,.28); text-align:center; }
   .host-answer { background:linear-gradient(120deg,rgba(255,209,102,.15),rgba(255,209,102,.04)); border:1px solid rgba(255,209,102,.38); border-radius:14px; padding:13px 15px; margin:0 0 15px; }
   .host-answer .answer-label { color:var(--gold); font-size:.72rem; text-transform:uppercase; letter-spacing:1.2px; font-weight:900; margin-bottom:5px; }
+  .room-exit-btn { position:fixed; top:calc(env(safe-area-inset-top, 0px) + 10px); right:12px; z-index:1000; border:1px solid rgba(255,255,255,.18); border-radius:999px; padding:9px 13px; background:rgba(20,25,35,.88); color:#fff; font:600 .82rem/1.1 inherit; box-shadow:0 6px 24px rgba(0,0,0,.24); backdrop-filter:blur(12px); cursor:pointer; }
+  .room-exit-btn:active { transform:scale(.97); }
+  @media (max-width:480px) { .room-exit-btn { top:calc(env(safe-area-inset-top, 0px) + 8px); right:8px; padding:8px 11px; font-size:.76rem; } }
   @media (max-width:480px) { .board { gap:5px; } .cat-head { padding:6px 2px; min-height:54px; font-size:.62rem; overflow-wrap:anywhere; } .cell.orn { font-size:.88rem; } .screen { padding:78px 10px 36px; } h1 { font-size:1.55rem; } .card { padding:14px; } .room-code .code { font-size:2rem; letter-spacing:5px; } .template-item { align-items:flex-start; flex-wrap:wrap; } .template-actions { width:100%; } .template-actions .btn { flex:1; } .buzz-btn { width:180px; height:180px; } }
   .toast {
     position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(20px);
@@ -414,25 +417,25 @@ function connect() {
   ws.onopen = () => {
     wsReady = true;
     render();
-    let savedAdmin = null;
-    try { savedAdmin = JSON.parse(localStorage.getItem(ADMIN_KEY) || 'null'); } catch (e) {}
-    if (savedAdmin && savedAdmin.roomId && savedAdmin.adminToken) {
-      me.isAdmin = true;
-      me.roomId = savedAdmin.roomId;
-      me.adminToken = savedAdmin.adminToken;
-      if (editingCats === null && Array.isArray(savedAdmin.categories)) editingCats = savedAdmin.categories;
+    // Восстанавливаем только явно активную сессию. Сам факт наличия старого
+    // бэкапа больше не отправляет пользователя автоматически в комнату ведущего.
+    if (me.isAdmin && me.roomId && me.adminToken) {
+      let savedAdmin = null;
+      try { savedAdmin = JSON.parse(localStorage.getItem(ADMIN_KEY) || 'null'); } catch (e) {}
       send({
-        type: 'rejoin-admin',
-        roomId: savedAdmin.roomId,
-        adminToken: savedAdmin.adminToken,
+        type: 'rejoin-admin', roomId: me.roomId, adminToken: me.adminToken,
         playerId: me.id,
-        categories: savedAdmin.categories || [],
-        teams: savedAdmin.teams || []
+        categories: editingCats || (savedAdmin && savedAdmin.categories) || [],
+        teams: (serverState && serverState.teams) || (savedAdmin && savedAdmin.teams) || []
       });
       return;
     }
-    if (me.roomId && me.name) {
-      send({ type: 'join-room', roomId: me.roomId, playerId: me.id, name: me.name, teamIndex: me.teamIndex });
+    if (me.roomId && !me.isAdmin) {
+      if (me.joined) {
+        send({ type: 'join-room', roomId: me.roomId, playerId: me.id, name: me.name || TG_NAME || 'Игрок', teamIndex: me.teamIndex });
+      } else {
+        send({ type: 'check-room', roomId: me.roomId });
+      }
       render();
     }
   };
@@ -469,6 +472,12 @@ function handleMessage(m) {
     templateListRequested = false;
     send({ type: 'template-list' });
     templateListRequested = true;
+    return;
+  }
+  if (m.type === 'room-preview') {
+    serverState = m.state;
+    me.joined = false;
+    render();
     return;
   }
   if (m.type === 'template-list') { savedTemplates = Array.isArray(m.templates) ? m.templates : []; renderTemplateLibrary(); return; }
@@ -603,6 +612,57 @@ function toast(text) {
   frame();
 })();
 
+function addRoomExitButton() {
+  const app = $('app');
+  if (!app || !me.roomId) return;
+  if ($('roomExitBtn')) return;
+  const btn = document.createElement('button');
+  btn.id = 'roomExitBtn';
+  btn.className = 'room-exit-btn';
+  btn.type = 'button';
+  btn.textContent = '← Выйти из комнаты';
+  btn.onclick = exitRoom;
+  app.appendChild(btn);
+}
+function exitRoom() {
+  // Отключаемся от комнаты, но не удаляем сохранённые шаблоны и бэкап ведущего.
+  send({ type: 'leave-room' });
+  if (!me.isAdmin) localStorage.removeItem(PLAYER_KEY);
+  me.isAdmin = false;
+  me.roomId = null;
+  me.adminToken = null;
+  me.joined = false;
+  me.teamIndex = null;
+  me.name = TG_NAME || '';
+  serverState = null;
+  editingCats = null;
+  savedTemplates = [];
+  templateListRequested = false;
+  render();
+}
+function resumeAdminRoom() {
+  let savedAdmin = null;
+  try { savedAdmin = JSON.parse(localStorage.getItem(ADMIN_KEY) || 'null'); } catch (e) {}
+  if (!savedAdmin || !savedAdmin.roomId || !savedAdmin.adminToken) {
+    toast('Сохранённая комната ведущего не найдена');
+    return;
+  }
+  me.isAdmin = true;
+  me.roomId = savedAdmin.roomId;
+  me.adminToken = savedAdmin.adminToken;
+  me.joined = true;
+  me.name = TG_NAME || 'Ведущий';
+  editingCats = Array.isArray(savedAdmin.categories) ? savedAdmin.categories : null;
+  serverState = null;
+  render();
+  if (wsReady) {
+    send({ type: 'rejoin-admin', roomId: savedAdmin.roomId, adminToken: savedAdmin.adminToken,
+      playerId: me.id, categories: savedAdmin.categories || [], teams: savedAdmin.teams || [] });
+  } else {
+    toast('Подключаемся к сохранённой комнате…');
+  }
+}
+
 /* ================== РОУТЕР ================== */
 function render() {
   const app = $('app');
@@ -612,15 +672,21 @@ function render() {
   }
   if (!me.roomId && !serverState) { renderEntry(app); return; }
   if (!serverState) {
-    app.innerHTML = '<div class="card glass center"><h1><span class="star">✦</span> Своя игра <span class="star">✦</span></h1><p class="opacity">Синхронизация…</p></div>';
+    app.innerHTML = '<div class="card glass center"><h1><span class="star">✦</span> Своя игра <span class="star">✦</span></h1><p class="opacity">' + (me.isAdmin ? 'Восстанавливаем комнату…' : 'Проверяем код комнаты…') + '</p>';
+    addRoomExitButton();
     return;
   }
-  if (!me.isAdmin && !me.joined) { renderJoin(app); return; }
-  if (serverState.phase === 'lobby') { renderLobby(app); return; }
+  if (!me.isAdmin && !me.joined) { renderJoin(app); addRoomExitButton(); return; }
+  if (serverState.phase === 'lobby') { renderLobby(app); addRoomExitButton(); return; }
   renderGame(app);
+  addRoomExitButton();
 }
 
 /* ================== ВХОД ================== */
+function hasSavedAdminRoom() {
+  try { const x = JSON.parse(localStorage.getItem(ADMIN_KEY) || 'null'); return !!(x && x.roomId && x.adminToken); }
+  catch (e) { return false; }
+}
 function renderEntry(app) {
   app.innerHTML =
     '<div class="card glass">' +
@@ -628,17 +694,20 @@ function renderEntry(app) {
       '<h1><span class="star">✦</span> Своя игра <span class="star">✦</span></h1>' +
       '<p class="center opacity small" style="margin-top:-6px">Новогодняя вечеринка</p>' +
       '<button class="btn mt" onclick="createRoom()">🎮 Я ведущий — создать комнату</button>' +
+      (hasSavedAdminRoom() ? '<button class="btn ghost mt" onclick="resumeAdminRoom()">↩ Продолжить свою комнату</button>' : '') +
       '<div class="mt" style="text-align:center; opacity:.55; font-size:.85rem">или</div>' +
       '<input id="joinCode" class="mt" placeholder="Код комнаты" maxlength="10" style="text-align:center; text-transform:uppercase; font-size:1.3rem; letter-spacing:4px; font-weight:700;">' +
       '<button class="btn ghost mt" onclick="joinByCode()">🔑 Присоединиться</button>' +
     '</div>';
 }
-function createRoom() { send({ type: 'create-room', playerId: me.id }); me.name = TG_NAME || 'Ведущий'; }
+function createRoom() { me.name = TG_NAME || 'Ведущий'; me.isAdmin = false; me.roomId = null; me.adminToken = null; me.joined = false; serverState = null; editingCats = null; send({ type: 'create-room', playerId: me.id }); }
 function joinByCode() {
   const el = $('joinCode');
   const code = (el ? el.value : '').trim().toUpperCase();
   if (!code) { toast('Введите код комнаты'); return; }
-  me.roomId = code; me.joined = false; render();
+  me.isAdmin = false; me.adminToken = null; me.roomId = code; me.joined = false; me.teamIndex = null; serverState = null;
+  render();
+  if (wsReady) send({ type: 'check-room', roomId: code });
 }
 
 /* ================== ПРИСОЕДИНЕНИЕ ================== */
@@ -1110,14 +1179,8 @@ function renderFinished(app, s) {
 const urlParams = new URLSearchParams(location.search);
 const startRoom = urlParams.get('room') || (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param);
 
-// Загружаем сохранённую сессию игрока, если нет админской
-let savedPlayerInit = null;
-try { savedPlayerInit = JSON.parse(localStorage.getItem(PLAYER_KEY) || 'null'); } catch (e) {}
-if (savedPlayerInit && savedPlayerInit.roomId) {
-  me.roomId = savedPlayerInit.roomId;
-  me.name = savedPlayerInit.name || TG_NAME || 'Игрок';
-  me.teamIndex = (typeof savedPlayerInit.teamIndex === 'number') ? savedPlayerInit.teamIndex : null;
-}
+// Старые сессии сохраняются, но не открываются автоматически: сначала показываем главный экран.
+// Вход по ссылке с параметром room по-прежнему поддерживается.
 if (startRoom) {
   const sr = String(startRoom).toUpperCase();
   if (me.roomId !== sr) {
