@@ -4,6 +4,8 @@ const { WebSocketServer } = require('ws');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const { Pool } = require('pg');
+const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
 
 const app = express();
 app.use(express.json({ limit: '100mb' }));
@@ -15,11 +17,24 @@ const storeFile = path.join(dataDir, 'store.json');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 const store = { rooms: [], templates: {} };
-try { if (fs.existsSync(storeFile)) Object.assign(store, JSON.parse(fs.readFileSync(storeFile, 'utf8'))); } catch (e) { console.error('Could not read persistent store:', e.message); }
+const pool = process.env.DATABASE_URL ? new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 5,
+  connectionTimeoutMillis: 15000,
+  idleTimeoutMillis: 30000
+}) : null;
+const r2Configured = Boolean(process.env.R2_ENDPOINT && process.env.R2_ACCESS_KEY_ID && process.env.R2_SECRET_ACCESS_KEY && process.env.R2_BUCKET && process.env.R2_PUBLIC_URL);
+const r2 = r2Configured ? new S3Client({
+  region: 'auto', endpoint: process.env.R2_ENDPOINT,
+  credentials: { accessKeyId: process.env.R2_ACCESS_KEY_ID, secretAccessKey: process.env.R2_SECRET_ACCESS_KEY }
+}) : null;
+if (!pool) console.warn('DATABASE_URL is not set: persistent database is DISABLED.');
+if (!r2) console.warn('Cloudflare R2 is not fully configured: uploads will use the temporary local disk.');
 app.use('/uploads', express.static(uploadsDir));
 
 /* ===== Загрузка медиа ===== */
-app.post('/upload', (req, res) => {
+app.post('/upload', async (req, res) => {
   try {
     const { filename, mime, data } = req.body || {};
     if (!data || typeof data !== 'string') return res.status(400).json({ error: 'no data' });
@@ -37,8 +52,17 @@ app.post('/upload', (req, res) => {
     const extMap = { 'image/jpeg':'.jpg', 'image/png':'.png', 'image/webp':'.webp', 'image/gif':'.gif', 'audio/mpeg':'.mp3', 'audio/mp4':'.m4a', 'audio/aac':'.aac', 'audio/ogg':'.ogg', 'audio/wav':'.wav', 'audio/x-wav':'.wav', 'audio/webm':'.webm', 'video/mp4':'.mp4', 'video/quicktime':'.mov', 'video/x-m4v':'.m4v', 'video/webm':'.webm', 'video/3gpp':'.3gp', 'video/3gpp2':'.3g2' };
     const ext = extMap[cleanMime] || (isAudio ? '.audio' : (isVideoContainer ? '.media' : '.img'));
     const name = uid() + ext;
-    fs.writeFileSync(path.join(uploadsDir, name), buf, { flag:'wx' });
-    res.json({ url: '/uploads/' + name });
+    if (pool && !r2) return res.status(503).json({ error: 'Постоянное хранилище медиа не настроено. Добавьте переменные Cloudflare R2 в Render.' });
+    if (r2) {
+      const key = 'uploads/' + name;
+      await r2.send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key, Body: buf,
+        ContentType: cleanMime || 'application/octet-stream', CacheControl: 'public, max-age=31536000, immutable' }));
+      const publicBase = process.env.R2_PUBLIC_URL.replace(/\/+$/, '');
+      res.json({ url: publicBase + '/' + key.split('/').map(encodeURIComponent).join('/') });
+    } else {
+      fs.writeFileSync(path.join(uploadsDir, name), buf, { flag:'wx' });
+      res.json({ url: '/uploads/' + name });
+    }
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -49,18 +73,25 @@ const wss = new WebSocketServer({ server });
 
 const rooms = new Map();
 let buzzSeq = 0;
+let persistQueue = Promise.resolve();
+function makeStoreSnapshot() {
+  return { rooms: [...rooms.values()].map(r => ({
+    id:r.id, adminId:r.adminId, adminToken:r.adminToken, phase:r.phase, teams:r.teams, categories:r.categories,
+    usedQuestions:[...r.usedQuestions], players:[...r.players.values()].map(p => ({...p, connected:false})),
+    currentQuestion:r.currentQuestion, qPhase:r.qPhase, buzzes:r.buzzes, buzzWinner:r.buzzWinner,
+    lockedTeams:[...r.lockedTeams], answerShown:r.answerShown
+  })), templates: store.templates || {} };
+}
 function persistStore() {
-  try {
-    const payload = { rooms: [...rooms.values()].map(r => ({
-      id:r.id, adminId:r.adminId, adminToken:r.adminToken, phase:r.phase, teams:r.teams, categories:r.categories,
-      usedQuestions:[...r.usedQuestions], players:[...r.players.values()].map(p => ({...p, connected:false})),
-      currentQuestion:r.currentQuestion, qPhase:r.qPhase, buzzes:r.buzzes, buzzWinner:r.buzzWinner,
-      lockedTeams:[...r.lockedTeams], answerShown:r.answerShown
-    })), templates: store.templates || {} };
-    const tmp = storeFile + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(payload));
-    fs.renameSync(tmp, storeFile);
-  } catch (e) { console.error('Store persistence failed:', e.message); }
+  if (!pool) return Promise.resolve(false);
+  const payload = makeStoreSnapshot();
+  const write = persistQueue.then(() => pool.query(
+    `INSERT INTO app_state (id, payload, updated_at) VALUES (1, $1::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+    [JSON.stringify(payload)]
+  )).then(() => true);
+  persistQueue = write.catch(err => { console.error('PostgreSQL persistence failed:', err.message); return false; });
+  return write.catch(err => { console.error('PostgreSQL persistence failed:', err.message); return false; });
 }
 function restoreRooms() {
   for (const r of (store.rooms || [])) {
@@ -69,7 +100,26 @@ function restoreRooms() {
     rooms.set(room.id, room);
   }
 }
-restoreRooms();
+async function initializePersistence() {
+  if (!pool) throw new Error('DATABASE_URL не задан. Настройте PostgreSQL в Render перед запуском.');
+  await pool.query(`CREATE TABLE IF NOT EXISTS app_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1), payload JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+  const result = await pool.query('SELECT payload FROM app_state WHERE id = 1');
+  if (result.rows.length) {
+    const payload = result.rows[0].payload || {};
+    store.rooms = Array.isArray(payload.rooms) ? payload.rooms : [];
+    store.templates = payload.templates && typeof payload.templates === 'object' ? payload.templates : {};
+    console.log(`Loaded persistent state from PostgreSQL: ${store.rooms.length} rooms, ${Object.keys(store.templates).length} templates.`);
+  } else {
+    try { if (fs.existsSync(storeFile)) Object.assign(store, JSON.parse(fs.readFileSync(storeFile, 'utf8'))); }
+    catch (e) { console.error('Could not import local store.json:', e.message); }
+    await pool.query('INSERT INTO app_state (id, payload, updated_at) VALUES (1, $1::jsonb, NOW()) ON CONFLICT (id) DO NOTHING',
+      [JSON.stringify({ rooms: store.rooms || [], templates: store.templates || {} })]);
+    console.log('Initialized PostgreSQL state (imported local store.json if available).');
+  }
+  restoreRooms();
+}
 
 const uid = () => crypto.randomBytes(6).toString('hex');
 const roomCode = () => crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -186,7 +236,7 @@ function updatePlayerConnection(room, playerId) {
 wss.on('connection', (ws) => {
   ws.roomId = null; ws.playerId = null; ws.isAdmin = false;
 
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
 
@@ -281,7 +331,8 @@ wss.on('connection', (ws) => {
       if (!name || !Array.isArray(m.categories) || !m.categories.length) { send(ws, {type:'error', message:'Укажите название и добавьте хотя бы одну категорию'}); return; }
       const id = m.templateId && store.templates[m.templateId] && store.templates[m.templateId].ownerToken === room.adminToken ? m.templateId : uid();
       store.templates[id] = { id, ownerId:room.adminId, ownerToken:room.adminToken, name, categories:m.categories, teams: Array.isArray(m.teams) ? m.teams : room.teams, updatedAt:new Date().toISOString() };
-      persistStore();
+      const saved = await persistStore();
+      if (!saved) { send(ws, { type:'error', message:'Не удалось сохранить шаблон в базе. Проверьте подключение PostgreSQL в Render и попробуйте ещё раз.' }); return; }
       send(ws, { type:'template-saved', templateId:id, name });
       const list = Object.entries(store.templates).filter(([, t]) => t.ownerId === room.adminId || t.ownerToken === room.adminToken).map(([tid, t]) => ({ id:tid, name:t.name, updatedAt:t.updatedAt, categoryCount:(t.categories || []).length }));
       send(ws, { type:'template-list', templates:list });
@@ -481,7 +532,16 @@ wss.on('connection', (ws) => {
   });
 });
 
-process.on('SIGTERM', () => { persistStore(); server.close(() => process.exit(0)); });
-process.on('SIGINT', () => { persistStore(); server.close(() => process.exit(0)); });
+async function shutdown(signal) {
+  console.log(`${signal} received; saving state before shutdown...`);
+  await persistStore();
+  try { if (pool) await pool.end(); } catch (e) { console.error('PostgreSQL shutdown error:', e.message); }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 8000).unref();
+}
+process.on('SIGTERM', () => { shutdown('SIGTERM').catch(err => { console.error(err); process.exit(1); }); });
+process.on('SIGINT', () => { shutdown('SIGINT').catch(err => { console.error(err); process.exit(1); }); });
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log('🎄 Server on http://localhost:' + PORT));
+initializePersistence().then(() => {
+  server.listen(PORT, () => console.log('🎄 Server on port ' + PORT + ' — PostgreSQL persistence enabled.'));
+}).catch(err => { console.error('FATAL: could not initialize persistent storage:', err.message); process.exit(1); });
